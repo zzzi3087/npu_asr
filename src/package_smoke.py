@@ -93,7 +93,8 @@ def main():
         ffmpeg,ffprobe=media_tools()
         result['bundled_ffmpeg']=str(Path(ffmpeg).resolve()).startswith(str(RESOURCE_DIR.resolve()))
         assert result['bundled_ffmpeg']
-        version=subprocess.check_output([ffmpeg,'-version'],**process_options()).decode('utf-8','replace').splitlines()[0]
+        version=subprocess.check_output([ffmpeg,'-version'],stdin=subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,**process_options()).decode('utf-8','replace').splitlines()[0]
         result['ffmpeg_version']=version
         with tempfile.TemporaryDirectory(prefix='captions-smoke-media-') as temporary:
             source=Path(temporary)/'fixture.wav'
