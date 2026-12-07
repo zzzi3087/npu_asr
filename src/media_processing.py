@@ -147,7 +147,7 @@ def analyze(path,info,options,cancel,progress):
                 selected['warnings'].insert(0,f'混合声道出现明显抵消，已改用第 {index+1} 个声道以保留语音')
                 return selected
         progress(1.,info['duration'])
-    warnings=[];gain=0.
+    warnings=[];gain=0.;speech_enhancement=False
     reference=result['lufs'] if result['lufs'] is not None else result['rms_db']
     peak=result['true_peak'] if result['true_peak'] is not None else result['sample_peak']
     if reference is None or reference<-85:
@@ -155,26 +155,35 @@ def analyze(path,info,options,cancel,progress):
     elif options.get('normalize',True):
         target=-20. if result['lufs'] is not None else -26.
         wanted=target-reference
-        if abs(wanted)>=2. or (peak is not None and peak>-1.):
+        speech_enhancement = reference < -35. and peak is not None and wanted > -2.-peak+8.
+        if speech_enhancement:
+            warnings.append('低音量且夹杂高峰值，已启用轻度降噪、动态增益与峰值保护，目标约 −16 LUFS；不能恢复原有失真')
+        elif abs(wanted)>=2. or (peak is not None and peak>-1.):
             gain=min(24.,wanted,-2.-peak if peak is not None else 0.)
             if wanted>24.:warnings.append('已限制最大增益为 24 dB；极低音量仍可能影响识别')
     if peak is not None and peak>=-.1:warnings.append('原音频可能已有削波失真，音量调整不能修复已损失的信息')
     if abs(result['dc_offset'] or 0)>0.02:warnings.append('检测到明显直流偏置，可尝试开启 80 Hz 低频过滤')
-    result.update(gain_db=round(gain,2),warnings=warnings,highpass=bool(options.get('highpass')),
+    result.update(gain_db=round(gain,2),speech_enhancement=speech_enhancement,
+        warnings=warnings,highpass=bool(options.get('highpass')),
         selected_channel=options.get('selected_channel'))
     return result
 
 
 def prepare(path,directory,stats,cancel,progress):
     # Reuse compatible PCM without another encode; never modify the input file.
-    if stats['codec'].startswith('pcm_') and stats['sample_rate']==16000 and stats['channels']==1 and not stats['highpass'] and abs(stats['gain_db'])<.01 and path.suffix.lower() in ('.wav','.wave'):
+    if stats['codec'].startswith('pcm_') and stats['sample_rate']==16000 and stats['channels']==1 and not stats['highpass'] and not stats.get('speech_enhancement') and abs(stats['gain_db'])<.01 and path.suffix.lower() in ('.wav','.wave'):
         progress(1.,stats['duration']);return path
     free=shutil.disk_usage(directory).free
     if stats['duration'] and free<stats['duration']*64000+64*1024*1024:
         raise RuntimeError('临时磁盘空间不足，16 kHz 单声道缓存每小时约需 230 MB')
     ffmpeg,_=media_tools();target=directory/'prepared.wav'
     chain=filters(stats)
-    if abs(stats['gain_db'])>=.01:chain.append(f'volume={stats["gain_db"]:.2f}dB')
+    if stats.get('speech_enhancement'):
+        if not stats['highpass']:chain.append('highpass=f=80')
+        chain+=['afftdn=nr=6:nf=-65','dynaudnorm=f=250:g=31:p=0.9:m=100:r=0.12:s=5',
+            'loudnorm=I=-16:TP=-2:LRA=11','aresample=16000',
+            'alimiter=limit=0.794328:level=false:latency=true']
+    elif abs(stats['gain_db'])>=.01:chain.append(f'volume={stats["gain_db"]:.2f}dB')
     command=[ffmpeg,'-hide_banner','-nostdin','-nostats','-threads','1','-filter_threads','1','-stats_period','0.25',
         '-progress','pipe:1','-protocol_whitelist','file,pipe','-i',str(path),'-map','0:a:0','-vn','-sn','-dn',
         '-af',','.join(chain),'-ac','1','-ar','16000','-c:a','pcm_f32le','-rf64','auto','-y',str(target)]

@@ -81,11 +81,18 @@ class FileQueue(QObject):
             snapshot=json.loads(json.dumps({k:options[k] for k in names if k in options}))
             snapshot.update(file_asr_options(self.asr_options,strict=True))
             snapshot.update(self.preprocessing)
+            snapshot['translate']=bool(options.get('file_translate_default',True))
             self.jobs.append({'id':uuid.uuid4().hex,'path':str(path),'name':path.name,'options':snapshot,
                 'status':'queued','percent':0,'stage_percent':0,'session':None,'error':'','analysis':None})
             known.add(str(path));count+=1
         self.save();self.changed.emit();self.schedule()
         return count
+
+    def set_translation(self,ident,enabled):
+        job=self.find(ident)
+        if not job:return
+        job['options']['translate']=bool(enabled)
+        self.save();self.changed.emit()
 
     def find(self,ident):return next((job for job in self.jobs if job['id']==ident),None)
 

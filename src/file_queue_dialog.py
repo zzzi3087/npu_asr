@@ -43,17 +43,19 @@ class FileQueueDialog(QDialog):
         self.options_label=QLabel();self.options_label.setWordWrap(True);layout.addWidget(self.options_label)
         options=QHBoxLayout()
         self.normalize=QCheckBox('自动调整响度');self.normalize.setChecked(self.queue.preprocessing['normalize'])
-        self.normalize.setToolTip('先测量 LUFS、峰值和 RMS；偏离目标时做有峰值保护的恒定增益，目标 −20 LUFS，最多提升 24 dB。')
+        self.normalize.setToolTip('普通音频使用峰值保护的恒定增益；极轻人声夹杂高峰值时，改用轻度降噪、动态增益及响度标准化，目标约 −16 LUFS。只处理临时副本。')
         self.highpass=QCheckBox('减弱低频隆隆声（80 Hz）');self.highpass.setChecked(self.queue.preprocessing['highpass'])
         self.highpass.setToolTip('可用于明显空调、风声或直流偏置；默认关闭，以免改变原音。')
         for control in (self.normalize,self.highpass):options.addWidget(control);control.toggled.connect(self.save_preprocessing)
         options.addStretch();layout.addLayout(options)
         self.summary=QLabel();self.summary.setWordWrap(True);self.summary.setObjectName('eyebrow');layout.addWidget(self.summary)
-        self.tree=FileTree();self.tree.setColumnCount(4);self.tree.setHeaderLabels(['文件','状态','处理进度','模型'])
+        self.tree=FileTree();self.tree.setColumnCount(5);self.tree.setHeaderLabels(['文件','状态','处理进度','模型','转录后翻译'])
         self.tree.setRootIsDecorated(False);self.tree.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
         self.tree.setAlternatingRowColors(True);self.tree.setUniformRowHeights(True)
         self.tree.header().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
         self.tree.setColumnWidth(1,105);self.tree.setColumnWidth(2,170);self.tree.setColumnWidth(3,135)
+        self.tree.setColumnWidth(4,105)
+        self.tree.itemChanged.connect(self.change_file_translation)
         self.tree.paths_dropped.connect(self.add_paths);self.tree.itemSelectionChanged.connect(self.selection_changed)
         self.tree.itemDoubleClicked.connect(lambda *_:self.open_result());layout.addWidget(self.tree,1)
         self.details=QLabel('选择任务可查看响度、峰值、采样率和预处理结果。')
@@ -70,7 +72,7 @@ class FileQueueDialog(QDialog):
         self.retry_button=QPushButton('重试转录');self.retry_button.clicked.connect(lambda:self.queue.retry(self.selected()));edits.addWidget(self.retry_button)
         self.translate_cancel_button=QPushButton('取消翻译')
         self.translate_cancel_button.clicked.connect(self.cancel_translation);edits.addWidget(self.translate_cancel_button)
-        self.translate_retry_button=QPushButton('重试翻译')
+        self.translate_retry_button=QPushButton('翻译 / 补译')
         self.translate_retry_button.clicked.connect(self.retry_translation);edits.addWidget(self.translate_retry_button)
         self.remove_button=QPushButton('移除');self.remove_button.clicked.connect(lambda:self.queue.remove(self.selected()));edits.addWidget(self.remove_button)
         self.up_button=QPushButton('↑');self.up_button.setToolTip('提前处理选中的等待任务');self.up_button.clicked.connect(lambda:self.queue.move(self.selected(),-1));edits.addWidget(self.up_button)
@@ -114,6 +116,21 @@ class FileQueueDialog(QDialog):
             self.window.notify(f'已添加 {count} 个文件；重复等待任务和无效路径已跳过')
         except (ValueError,OSError) as error:self.window.notify(str(error))
 
+    def change_file_translation(self,item,column):
+        if column!=4:return
+        ident=item.data(0,Qt.ItemDataRole.UserRole)
+        enabled=item.checkState(4)==Qt.CheckState.Checked
+        self.queue.set_translation(ident,enabled)
+        job=self.queue.find(ident);sid=job.get('session') if job else None
+        if not sid:return
+        if not enabled:
+            self.window.cancel_file_translation(sid)
+        elif job['status']=='completed':
+            if self.window.settings.get('translate'):
+                self.window.start_file_translation(sid,retry_failed=True)
+            else:self.window.notify('本文件已勾选翻译；请开启主界面翻译开关后点击“翻译 / 补译”')
+        self.refresh()
+
     def selected(self):
         item=self.tree.currentItem();return item.data(0,Qt.ItemDataRole.UserRole) if item else None
 
@@ -128,6 +145,7 @@ class FileQueueDialog(QDialog):
                 self.tree.setItemWidget(item,2,progress);self.items[job['id']]=(item,progress)
                 if job['id']==selected:self.tree.setCurrentItem(item)
             self.tree.blockSignals(False)
+        self.tree.blockSignals(True)
         for job in self.queue.jobs:
             item,progress=self.items[job['id']]
             status=LABELS.get(job['status'],job['status'])
@@ -138,18 +156,21 @@ class FileQueueDialog(QDialog):
             item.setText(1,status)
             item.setToolTip(1,'\n'.join(value for value in (job.get('error',''),job.get('translation_error','')) if value))
             item.setText(3,job['options'].get('asr_model','parakeet'))
-            if job['status']=='completed' and translation:
+            item.setCheckState(4,Qt.CheckState.Checked if job['options'].get('translate',True) else Qt.CheckState.Unchecked)
+            item.setToolTip(4,'勾选后在转录完成时自动翻译；未勾选也可之后手动补译。取消勾选会停止本文件的在途翻译，保留已完成译文。')
+            if job['status']=='completed' and translation in ('translating','completed','failed','cancelled'):
                 percent=round(job.get('translation_percent',0))
                 progress.setValue(percent);progress.setFormat(f'翻译 {percent}%')
             else:
                 progress.setValue(round(job.get('percent',0)));stage=job.get('stage_percent')
                 progress.setFormat('%p% · '+(f'阶段 {stage:.0f}%' if stage is not None else '时长未知'))
+        self.tree.blockSignals(False)
         pending=sum(job['status']=='queued' for job in self.queue.jobs);done=sum(job['status']=='completed' for job in self.queue.jobs)
         translating=sum(job.get('translation_status')=='translating' for job in self.queue.jobs)
         suffix='已暂停，将在当前任务结束后等待' if self.queue.paused else ('等待停止收音或 NPU 就绪' if pending and not self.queue.available else '按顺序处理')
         self.summary.setText(f'共 {len(self.queue.jobs)} 项 · 完成 {done} · 等待 {pending} · 翻译中 {translating} · {suffix}')
         settings=self.window.settings
-        self.options_label.setText(f'文件模型和语言独立保存，只影响新添加的文件；队列中的模型、语言和词表保持不变。译文目标：{settings["target_language"]}，翻译与增益使用设置中的选项。')
+        self.options_label.setText(f'文件模型和语言只影响新添加的文件。每行可单独勾选转录后翻译；未勾选可稍后查看字幕并补译。目标：{settings["target_language"]} · 翻译总开关：'+('开启' if settings.get('translate') else '关闭'))
         self.pause_button.setText('继续队列' if self.queue.paused else '暂停队列')
         self.cancel_button.setEnabled(bool(self.queue.active) and not self.window.closing)
         self.selection_changed()
@@ -160,8 +181,8 @@ class FileQueueDialog(QDialog):
         self.remove_button.setEnabled(bool(job and job['id']!=self.queue.active))
         translation=job.get('translation_status','') if job else ''
         self.translate_cancel_button.setEnabled(bool(job and translation=='translating' and job.get('session')))
-        self.translate_retry_button.setEnabled(bool(job and job.get('session') and translation in ('failed','cancelled')
-            and self.window.settings.get('translate')))
+        self.translate_retry_button.setEnabled(bool(job and job.get('session') and job['status'] in FINISHED
+            and translation!='translating' and self.window.settings.get('translate')))
         for button in (self.up_button,self.down_button):button.setEnabled(bool(job and job['status']=='queued'))
         self.open_button.setEnabled(bool(job and job.get('session') and self.window.history.session(job['session'])))
         self.review_button.setEnabled(bool(job and job.get('session') and self.window.history.session(job['session'])))
@@ -179,7 +200,8 @@ class FileQueueDialog(QDialog):
         if stats:
             def db(value,suffix):return '无法测量' if value is None else f'{value:.1f} {suffix}'
             lines.append(f'{stats["duration"]:.1f} 秒 · {stats["sample_rate"]} Hz · {stats["channels"]} 声道 · {stats["codec"]}')
-            lines.append('响度 '+db(stats['lufs'],'LUFS')+' · 真峰值 '+db(stats['true_peak'],'dBTP')+' · RMS '+db(stats['rms_db'],'dBFS')+f' · 增益 {stats["gain_db"]:+.1f} dB → 16 kHz 单声道')
+            adjustment='动态语音增强 · 目标约 −16 LUFS' if stats.get('speech_enhancement') else f'增益 {stats["gain_db"]:+.1f} dB'
+            lines.append('响度 '+db(stats['lufs'],'LUFS')+' · 真峰值 '+db(stats['true_peak'],'dBTP')+' · RMS '+db(stats['rms_db'],'dBFS')+' · '+adjustment+' → 16 kHz 单声道')
             lines+=stats.get('warnings',[])
         if job.get('error'):lines.append(job['error'])
         self.details.setText('\n'.join(lines))

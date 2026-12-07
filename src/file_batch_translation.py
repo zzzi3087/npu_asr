@@ -26,9 +26,9 @@ from translation import (TranslationResponseError, TruncatedTranslation, Missing
 # target or side allowance is never reused to exceed another cap. Only source
 # text counts here; approved translations, glossary, system prompt, JSON
 # envelope and model output are separate provider-context overhead.
-PRECEDING_SOURCE_TOKENS = 500
+PRECEDING_SOURCE_TOKENS = 2000
 TARGET_SOURCE_TOKENS = 2000
-FOLLOWING_SOURCE_TOKENS = 300
+FOLLOWING_SOURCE_TOKENS = 1000
 VISIBLE_SOURCE_TOKENS = (PRECEDING_SOURCE_TOKENS + TARGET_SOURCE_TOKENS
                          + FOLLOWING_SOURCE_TOKENS)
 PRIOR_TRANSLATION_TOKENS = 600
@@ -154,13 +154,7 @@ def _unit_text(unit):
 
 
 def _context_budgets(context_budget):
-    """Split one source-context allowance under the 500/300 caps.
-
-    The preceding side has first claim up to its own cap, then the following
-    side uses what remains up to its cap. Neither side can borrow capacity
-    from the target or exceed its own cap; unavailable context stays absent
-    rather than being padded with placeholder sentences.
-    """
+    """Reserve preceding context first without borrowing across side caps."""
     available = max(0, min(PRECEDING_SOURCE_TOKENS + FOLLOWING_SOURCE_TOKENS,
                            int(context_budget)))
     before = min(PRECEDING_SOURCE_TOKENS, available)
@@ -173,10 +167,7 @@ def provider_budgets(profile):
     planning_reserve = int(cap.get('planning_reserve', cap.get('response_reserve', 0)))
     usable = max(1024, int(cap['max_output']) - planning_reserve)
     output_target = max(1, int((usable - 256) / 2.4))
-    # Normal defaults are 500 preceding + 2000 target + 300 following source
-    # tokens. Providers with a smaller context shrink the source window, but
-    # never beyond the individual caps. Prompt/JSON/glossary/prior translation
-    # and output overhead are reserved separately from these source caps.
+    # Prompt, prior translations and output are reserved outside the 5000 source tokens.
     source = min(VISIBLE_SOURCE_TOKENS, max(0, int(cap['context_tokens'])
                  - int(cap['max_output']) - CONTEXT_OVERHEAD_TOKENS))
     target = min(TARGET_SOURCE_TOKENS, output_target, source)
@@ -230,12 +221,7 @@ def _select_context(units, start, end, before_budget, after_budget):
 
 
 def _prior_translations(before_units, limit=PRIOR_TRANSLATION_TOKENS):
-    """Approved translations from the already-sent preceding window only.
-
-    Source text is deliberately omitted: those sentences are already in
-    context_before. Prior pairs therefore add no source tokens outside the
-    selected 500-token preceding allowance.
-    """
+    """Prior pairs omit source text already present in the preceding window."""
     collected, used = [], 0
     for unit in reversed(before_units):
         for row in reversed(unit['rows']):
@@ -289,10 +275,7 @@ def plan_batches(rows, profile, domain_bias=None, source_language='auto',
         if not selected:
             index += 1; continue
         first_unit, last_unit = selected[0][0], selected[-1][0]
-        # Context is optional and read-only. Provider_budgets has already
-        # shrunk the 500/300 side caps for tight providers; unused target room
-        # is never lent to a side, and remaining source room is only a hard
-        # total guard. An overlong single unit simply leaves no context room.
+        # Oversized indivisible cues reduce context, never truncate target text.
         remaining = max(0, budget['source'] - token_total)
         before_budget = min(budget['before'], remaining)
         after_budget = min(budget['after'], max(0, remaining - before_budget))
@@ -350,37 +333,32 @@ def job_from_record(record, rows, profile, key, source_language, target_language
         units.append(unit)
     if not units:
         units = [[item] for item in target]
-    visible_text = ' '.join([item['text'] for item in target] + list(payload.get('before', [])) + list(payload.get('after', [])))
-    glossary = payload.get('glossary')
-    topic = payload.get('topic', '')
-    if glossary is None:
-        glossary, topic = relevant_glossary(domain_bias, visible_text)
-    prior = list(payload.get('prior', []))
+    budget = provider_budgets(profile)
+    remaining = max(0, budget['source'] - sum(estimate_tokens(item['text']) for item in target))
+    before_budget = min(budget['before'], remaining)
+    after_budget = min(budget['after'], max(0, remaining - before_budget))
+    # Refresh optional context without replacing durable targets or completed batch flags.
+    preceding = sentence_units([row for row in by_id.values() if row['seq'] < target[0]['seq']])
+    following = sentence_units([row for row in by_id.values() if row['seq'] > target[-1]['seq']])
+    before_units, after_units = _select_context(preceding + following, len(preceding), len(preceding),
+        before_budget, after_budget)
+    before = [_unit_text(unit) for unit in before_units]
+    after = [_unit_text(unit) for unit in after_units]
+    visible_text = ' '.join([item['text'] for item in target] + before + after)
+    glossary, topic = relevant_glossary(domain_bias, visible_text)
+    latest = [row for unit in before_units for row in unit['rows']]
     if history is not None:
-        before_ids = payload.get('before_ids')
-        if before_ids is None:
-            # Legacy plans stored text only. Match the saved preceding sentences
-            # from the boundary backwards, without borrowing unrelated history.
-            before_ids = []
-            pos = target[0]['seq']
-            nearby = history.rows_before(record['session_id'],pos,PRECEDING_SOURCE_TOKENS)
-            for saved in reversed(payload.get('before', [])):
-                parts=[]
-                while nearby and len(' '.join(parts)) < len(saved):
-                    row=nearby.pop();parts.insert(0,row['en'].strip());before_ids.append(row['id'])
-                if ' '.join(parts)!=saved:
-                    before_ids=[];break
-        latest = history.rows_by_ids(record['session_id'],before_ids)
-        prior = _prior_translations([{'rows':[r for r in latest if r['status']=='done' and
-            (not r.get('target_language') or r['target_language']==target_language)]}])
+        latest = history.rows_by_ids(record['session_id'], [row['id'] for row in latest])
+    prior = _prior_translations([{'rows':[row for row in latest if row.get('status')=='done' and
+        (not row.get('target_language') or row['target_language']==target_language)]}])
     return {'session_id': record['session_id'], 'run_id': record['run_id'],
         'batch_id': record['batch_id'], 'claim': record.get('claim', ''),
         'target': target, 'units': units,
-        'before': list(payload.get('before', [])), 'after': list(payload.get('after', [])),
-        'prior': prior, 'glossary': list(glossary or []), 'topic': topic,
-        'preferred_names': payload.get('preferred_names', []),
+        'before': before, 'after': after,
+        'prior': prior, 'glossary': glossary, 'topic': topic,
+        'preferred_names': domain_translation_glossary(domain_bias, visible_text, target_language),
         'source_language': source_language, 'target_language': target_language,
-        'profile': dict(profile), 'key': key, 'budgets': provider_budgets(profile)}
+        'profile': dict(profile), 'key': key, 'budgets': budget}
 
 
 def build_system_prompt(target_language, glossary=None, topic='', strict=False, focused=False):
@@ -418,8 +396,7 @@ def _payload_for(job, start, end, focused=False, only_ids=None):
     before = list(job['before']); after = list(job['after'])
     before_tokens = sum(estimate_tokens(text) for text in before)
     after_tokens = sum(estimate_tokens(text) for text in after)
-    # A split half may expose sibling units as optional context. Add them only
-    # inside the per-side caps and the remaining 500/2000/300 source window.
+    # Split targets may expose siblings only within the independent source caps.
     room = max(0, source_limit - target_tokens - before_tokens - after_tokens)
     near_before = []
     for unit in reversed(job['units'][:start]):

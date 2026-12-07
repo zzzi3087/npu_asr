@@ -139,6 +139,10 @@ class SettingsDialog(QDialog):
         self.enabled.setText('启用云端字幕翻译')
         self.enabled.setChecked(settings['translate'])
         form.insertRow(0,self.enabled)
+        self.file_translate_default=QCheckBox('新添加的本地文件默认转录后翻译')
+        self.file_translate_default.setChecked(settings.get('file_translate_default',True))
+        self.file_translate_default.setToolTip('每个文件仍可在队列中单独勾选；关闭后可在查看字幕时手动补译。')
+        form.addRow(self.file_translate_default)
         self.progressive=QCheckBox('临时字幕与预译 · 确认后替换')
         self.progressive.setChecked(settings.get('progressive_translation',True))
         self.progressive.setToolTip('有效句号立即临时显示并尝试预译，句号改变时可修订或撤销。自然从句在约 3 秒且前缀稳定后显示，无标点约 6 秒兜底。原文显示独立于翻译是否可用；确认后的整句译文成功后替换。下次收音生效。')
@@ -504,6 +508,7 @@ class SettingsDialog(QDialog):
         result['desktop_captions']=self.desktop_editor.values()
         result['audio_source']=self.audio_source_editor.values()
         result.update(selected_profile=self.current['id'],translate=self.enabled.isChecked(),
+            file_translate_default=self.file_translate_default.isChecked(),
             show_pending_source=self.show_pending_source.isChecked(),
             progressive_translation=self.progressive.isChecked(),
             progressive_translation_limit=self.progressive_limit.value(),
@@ -535,6 +540,7 @@ class SettingsDialog(QDialog):
         self.profile.setCurrentIndex(self.profile.findData(settings['selected_profile']));self.profile.blockSignals(False)
         self.switch_profile()
         self.enabled.setChecked(settings['translate']);self.opacity.setValue(settings['opacity'])
+        self.file_translate_default.setChecked(settings.get('file_translate_default',True))
         self.progressive.setChecked(settings.get('progressive_translation',True))
         self.show_pending_source.setChecked(settings.get('show_pending_source') is True)
         self.progressive_limit.setValue(settings.get('progressive_translation_limit',2))

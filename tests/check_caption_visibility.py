@@ -20,8 +20,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,*_):pass
     def do_POST(self):
         global request_count
-        request_count+=1;self.rfile.read(int(self.headers['Content-Length']))
-        body=json.dumps({'choices':[{'message':{'content':'暗物质散射。'}}]} if healthy else {'error':{'message':'fixture unavailable'}}).encode()
+        request_count+=1
+        request=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if healthy:
+            payload=json.loads(request['messages'][-1]['content'])
+            translated=json.dumps({'translations':[{'id':row['id'],'text':'暗物质散射。'} for row in payload['translate']]})
+            response={'choices':[{'finish_reason':'stop','message':{'content':translated}}]}
+        else:
+            response={'error':{'message':'fixture unavailable'}}
+        body=json.dumps(response).encode()
         self.send_response(200 if healthy else 401);self.send_header('Content-Type','application/json')
         self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
 
@@ -35,7 +42,7 @@ def until(check):
     assert check(),'fixture response did not arrive'
 
 s=default_settings();s['translate']=True;s['desktop_captions']['enabled']=True
-profile=dict(s['profiles'][0],id='fixture',name='Local fixture',base_url=f'http://127.0.0.1:{server.server_port}/v1',model='fixture',auth='none')
+profile=dict(s['profiles'][0],id='fixture',name='Local fixture',base_url=f'http://127.0.0.1:{server.server_port}/v1',model='fixture',auth='none',reasoning='off')
 s['profiles']=[profile];s['selected_profile']='fixture';save_settings(s)
 app.get_key=lambda _profile:''
 w=app.Window(start_workers=False);w.show();settle()
@@ -70,11 +77,16 @@ try:
     assert 'Axions are' in w.browser.toPlainText() and '轴子是' not in w.browser.toPlainText()
     assert all(not pair[1] for pair in w.desktop._key[0])
     w.hide_source.setChecked(True);w.hide_translation.setChecked(False);settle()
+    w.history.finish(sid)
     healthy=True;w.retry_current();until(lambda:w.history.segment(failed)['status']=='done');settle(180)
     assert request_count==2 and not w.translation_warning.isVisible()
     assert '暗物质散射。' in w.browser.toPlainText() and 'Dark matter scattering.' not in w.browser.toPlainText()
     assert w.desktop._key[0][-1]==('', '暗物质散射。')
     assert w.history.segment(first)['en']=='Axions are dark matter candidates.'
+    sid=w.history.create_session('Next live visibility fixture',profile)
+    w.current_session=w.view_session=sid
+    previous=w.history.add(sid,'Dark matter scattering.',1000,2000,status='done')
+    w.history.update(previous,'done','暗物质散射。')
     latest=w.history.add(sid,'Neutrinos oscillate.',2000,3000,status='pending')
     w.render_now();settle()
     assert w.desktop._key[0]==(('', '暗物质散射。'),)

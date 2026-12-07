@@ -3,12 +3,15 @@ import json,os,queue,sys,threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
 folder=TemporaryDirectory(prefix='captions-filequeue-test-')
-os.environ['QT_QPA_PLATFORM']='offscreen';os.environ['PARAKEET_DATA_DIR']=str(Path(folder.name)/'data')
+os.environ.setdefault('QT_QPA_PLATFORM','offscreen');os.environ['PARAKEET_DATA_DIR']=str(Path(folder.name)/'data')
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
-from PySide6.QtCore import QEventLoop,QTimer
+from PySide6.QtCore import QEventLoop,QTimer,Qt,QPoint
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from file_queue import FileQueue
-from storage import default_settings,save_settings,export_session
+from storage import default_settings,save_settings,load_settings,export_session
+from config_io import validate_configuration
+from settings_dialog import SettingsDialog
 from app import Window
 qt=QApplication([])
 def settle(ms=35):
@@ -20,6 +23,15 @@ settings=default_settings();settings.update(translate=False,api_key='DO_NOT_COPY
 q=FileQueue(path=root/'queue.json');dispatched=[];q.dispatch.connect(lambda job:dispatched.append(job['id']))
 q.set_asr_options('qwen3-asr-1.7b','Chinese')
 assert q.add(paths,settings)==3
+assert all(job['options']['translate'] for job in q.jobs)
+q.set_translation(q.jobs[0]['id'],False)
+assert FileQueue(path=q.path).jobs[0]['options']['translate'] is False
+assert default_settings()['file_translate_default'] is True
+assert validate_configuration(default_settings()|{'file_translate_default':False})['file_translate_default'] is False
+try:
+    validate_configuration(default_settings()|{'file_translate_default':'false'})
+    raise AssertionError('non-boolean file translation preference accepted')
+except ValueError:pass
 assert all(job['options']['asr_model']=='qwen3-asr-1.7b' and job['options']['source_language']=='Chinese' for job in q.jobs)
 q.set_asr_options('mega-asr','Japanese')
 assert FileQueue(path=q.path).asr_options=={'asr_model':'mega-asr','source_language':'Japanese'}
@@ -51,13 +63,58 @@ class Worker:
 save_settings(default_settings()|{'translate':False})
 w=Window(start_workers=False);w.worker=Worker();w.show();settle();w.open_files();settle()
 try:
-    d=w.file_dialog;w.capturing=True;w.file_queue.set_available(False)
+    d=w.file_dialog;d.hide();settle()
+    QTest.mouseClick(w.translate_button,Qt.MouseButton.LeftButton)
+    assert w.settings['translate'] and load_settings()['translate']
+    w.translation_target.setCurrentIndex(w.translation_target.findData('English'))
+    w.translation_target.activated.emit(w.translation_target.currentIndex())
+    assert w.settings['target_language']=='English' and load_settings()['target_language']=='English'
+    w.translation_target.setEditText('')
+    w.translation_target.lineEdit().editingFinished.emit()
+    assert w.settings['target_language']=='English'
+    w.translation_target.setEditText('简体中文')
+    w.translation_target.lineEdit().editingFinished.emit()
+    QTest.mouseClick(w.translate_button,Qt.MouseButton.LeftButton)
+    assert not w.settings['translate'] and not load_settings()['translate']
+    settings_dialog=SettingsDialog(w.settings,w)
+    assert settings_dialog.file_translate_default.isChecked()
+    settings_dialog.file_translate_default.setChecked(False)
+    assert not settings_dialog.draft()['file_translate_default']
+    settings_dialog.load_draft(w.settings)
+    assert settings_dialog.file_translate_default.isChecked()
+    settings_dialog.close();settings_dialog.deleteLater()
+    layout_session=w.history.create_session('Long history layout fixture',w.profile())
+    for index in range(150):
+        w.history.add(layout_session,'Caption layout fixture.',index*1000,index*1000+800,'disabled')
+    w.history.finish(layout_session)
+    w.current_session=w.view_session=layout_session;w.render_now();settle()
+    assert w.more_rows.isVisible()
+    for width,height in ((1220,830),(860,620)):
+        w.resize(width,height);settle()
+        assert w.width()==width,(width,w.width())
+        for control in (w.more_rows,w.translate_button,w.translation_target,w.hide_source,w.hide_translation):
+            pos=control.mapTo(w,QPoint())
+            assert 0<=pos.x() and pos.x()+control.width()<=w.width()
+        artifact=os.environ.get('CAPTION_UI_ARTIFACTS')
+        if artifact:w.grab().save(str(Path(artifact)/f'translation-controls-{width}.png'))
+    w.resize(1220,830);d.show();settle()
+    w.capturing=True;w.file_queue.set_available(False)
+    w.settings['file_translate_default']=False
     d.model_combo.setCurrentIndex(d.model_combo.findData('qwen3-asr-1.7b'))
     d.language_combo.setCurrentIndex(d.language_combo.findData('Chinese'))
     d.add_paths(paths[:1]);settle()
+    first_job=w.file_queue.jobs[0];first_item=d.items[first_job['id']][0]
+    assert not first_job['options']['translate'] and first_item.checkState(4)==Qt.CheckState.Unchecked
+    first_item.setCheckState(4,Qt.CheckState.Checked)
+    assert first_job['options']['translate']
+    first_item.setCheckState(4,Qt.CheckState.Unchecked)
+    assert not first_job['options']['translate']
+    w.settings['file_translate_default']=True
     d.model_combo.setCurrentIndex(d.model_combo.findData('mega-asr'))
     d.language_combo.setCurrentIndex(d.language_combo.findData('Japanese'))
     d.add_paths(paths[1:2]);settle();assert not w.file_queue.active
+    assert w.file_queue.jobs[1]['options']['translate'] and not first_job['options']['translate']
+    if artifact:d.grab().save(str(Path(artifact)/'file-translation-options.png'))
     assert w.settings['asr_model']=='parakeet' and w.settings['source_language']=='auto'
     w.settings.update(asr_model='qwen3-asr-1.7b',source_language='German');d.refresh()
     assert d.model_combo.currentData()=='mega-asr' and d.language_combo.currentData()=='Japanese'
@@ -99,7 +156,12 @@ try:
         def __init__(self):self.jobs=queue.Queue(maxsize=32)
         def enqueue(self,*job):self.jobs.put_nowait(job)
         def isRunning(self):return False
+        def cancel_queued(self):
+            cancelled=[]
+            while not self.jobs.empty():cancelled.append(self.jobs.get_nowait())
+            return cancelled
     translated.translator=FakeTranslator();translated.settings.update(translate=True,source_language='German')
+    translated.sync_translation_controls()
     sessions=[translated.history.create_session('backpressure '+str(i),translated.profile()) for i in range(3)]
     for session in sessions:
         for i in range(45):translated.history.add(session,'Fixture '+str(i),i*1000,i*1000+800,'queued',metadata={'source_language':'Chinese' if session==sessions[0] else 'English'})
@@ -112,12 +174,49 @@ try:
         translated.on_translation(session,segment,'Translated fixture.',True);count+=1
         assert count<=135
     assert count==135 and all(not translated.history.queued(session) for session in sessions)
+    session=translated.history.create_session('Translation control lifecycle',translated.profile())
+    translated.current_session=translated.view_session=session
+    retained=translated.history.add(session,'Approved sentence.',0,800,'done')
+    translated.history.update(retained,'done','Approved translation.')
+    late=translated.history.add(session,'In-flight sentence.',1000,1800,'queued')
+    translated.pump(session)
+    translated.translator.jobs.get_nowait()
+    waiting=translated.history.add(session,'Queued sentence.',2000,2800,'queued')
+    translated.pump(session)
+    translated.translation_target.setCurrentIndex(translated.translation_target.findData('English'))
+    translated.translation_target.activated.emit(translated.translation_target.currentIndex())
+    assert late in translated.stale_translation_jobs and late in translated.active_jobs
+    assert translated.translator.jobs.qsize()==1
+    translated.on_translation(session,late,'Stale result in previous language.',True)
+    assert not translated.history.segment(late)['zh'] and late not in translated.stale_translation_jobs
+    assert translated.translator.jobs.qsize()==2
+    while not translated.translator.jobs.empty():
+        sent_session,ident,*payload=translated.translator.jobs.get_nowait()
+        assert payload[-2]['target_language']=='English'
+        translated.on_translation(sent_session,ident,'New target translation.',True)
+    assert translated.history.segment(retained)['zh']=='Approved translation.'
+    assert all(translated.history.segment(ident)['target_language']=='English' for ident in (late,waiting))
+    translated.history.finish(session)
+    translated.translation_target.setCurrentIndex(translated.translation_target.findData('Japanese'))
+    translated.translation_target.activated.emit(translated.translation_target.currentIndex())
+    assert translated.translator.jobs.empty(), 'Changing the target must not retranslate a completed session'
+    session=translated.history.create_session('Disable in-flight translation',translated.profile())
+    translated.current_session=translated.view_session=session
+    disabled=translated.history.add(session,'Disable before the reply.',0,800,'queued')
+    translated.pump(session);translated.translator.jobs.get_nowait()
+    translated.translate_button.setChecked(False)
+    translated.on_translation(session,disabled,'Discard after disabling.',True)
+    assert translated.history.segment(disabled)['status']=='disabled'
+    assert not translated.history.segment(disabled)['zh'] and translated.translator.jobs.empty()
     translated.request_quit();settle(500);assert translated._closed
     print(json.dumps({'queue_ordering':True,'dedup_and_snapshot':True,'no_credentials_in_queue':True,
         'pause_retry_cancel':True,'restart_preserves_interrupted_jobs':True,'waits_for_live_capture':True,
         'per_file_history':True,'srt_timing_preserved':True,'gui_progress_updates':True,'clean_exit_cancels_file':True,
         'all_file_translations_drain_after_backpressure':True,'file_model_and_language_independent':True,
         'file_model_preferences_persist':True,'queued_models_unchanged':True,'legacy_jobs_preserved':True,
-        'live_capture_uses_live_model_after_file_transcription':True,'translation_uses_file_source_language':True}))
+        'live_capture_uses_live_model_after_file_transcription':True,'translation_uses_file_source_language':True,
+        'per_file_translation_preference':True,'main_translation_controls_persist':True,
+        'target_switch_discards_stale_replies':True,'disable_discards_inflight_reply':True,
+        'completed_session_not_automatically_retranslated':True}))
 finally:
     if not w._closed:w.request_quit();settle(500)

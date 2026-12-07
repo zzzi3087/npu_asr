@@ -24,7 +24,7 @@ from switch_button import SwitchButton
 from audio_sources import source_label
 from history_row import HistoryRow
 from workspace_header import WorkspaceHeader
-from languages import ASR_MODELS,source_languages,source_language_for_model,label as language_label
+from languages import ASR_MODELS,TARGETS,source_languages,source_language_for_model,label as language_label
 from app_paths import RESOURCE_DIR
 from caption_visibility import caption_visibility,visible_caption_pair
 from tray_controller import TrayController
@@ -76,6 +76,7 @@ class Window(QMainWindow):
         self.translation_available=None;self.translation_error=''
         self.autostart=autostart
         self.active_jobs=set()
+        self.stale_translation_jobs=set()
         self.translation_sessions={}
         self.drafts=DraftCaptions()
         self.history_rows={}
@@ -215,7 +216,7 @@ class Window(QMainWindow):
             field.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             column.addWidget(caption);column.addWidget(field);selection_layout.addLayout(column)
         self.live_model.setToolTip('实时收音使用的模型；选择后自动保存，下次开始收音生效。文件队列有独立模型。')
-        self.live_language.setToolTip('实时收音的源语言；随模型更新可选项。翻译目标语言仍在设置中选择。')
+        self.live_language.setToolTip('实时收音的源语言；随模型更新可选项。翻译目标语言在下方选择。')
         self.live_model.activated.connect(self.change_live_model)
         self.live_language.activated.connect(self.change_live_language)
         self.sync_live_asr_controls()
@@ -281,7 +282,22 @@ class Window(QMainWindow):
         self.more_rows.hide()
         self.caption_controls=QWidget();self.caption_controls.setObjectName('captionVisibility')
         display_row=QHBoxLayout(self.caption_controls);display_row.setContentsMargins(0,0,0,0);display_row.setSpacing(14)
-        display_row.addWidget(self.more_rows);display_row.addStretch(1)
+        display_row.addWidget(self.more_rows)
+        self.translate_button=SwitchButton('翻译')
+        self.translate_button.setAccessibleName('开启或关闭翻译')
+        self.translate_button.setToolTip('控制云端翻译请求，不影响本地转录；关闭时保留已有译文。')
+        display_row.addWidget(self.translate_button)
+        self.translation_target=QComboBox();self.translation_target.setEditable(True)
+        self.translation_target.setAccessibleName('翻译目标语言')
+        for value,label in TARGETS:self.translation_target.addItem(label,value)
+        self.translation_target.setMinimumWidth(100);self.translation_target.setMaximumWidth(150)
+        self.translation_target.setToolTip('选择或输入目标语言；保存后用于新请求，已完成译文不会自动重译。')
+        display_row.addWidget(self.translation_target)
+        self.sync_translation_controls()
+        self.translate_button.toggled.connect(self.change_translation_controls)
+        self.translation_target.activated.connect(self.change_translation_controls)
+        self.translation_target.lineEdit().editingFinished.connect(self.change_translation_controls)
+        display_row.addStretch(1)
         self.hide_source=QCheckBox('不显示原文');self.hide_translation=QCheckBox('不显示译文')
         for control in (self.hide_source,self.hide_translation):
             control.setToolTip('同时控制主页历史字幕和桌面字幕；缺少译文时自动保留原文。')
@@ -556,6 +572,53 @@ class Window(QMainWindow):
         self.provider_label.setText(model+' → '+target+' · '+(f'{p["name"]} · {p["model"] or "请填写模型"}' if self.settings['translate'] else '翻译已关闭'))
         self.provider_label.setToolTip(self.provider_label.text())
 
+    def sync_translation_controls(self):
+        self.translate_button.blockSignals(True);self.translation_target.blockSignals(True)
+        self.translate_button.setChecked(self.settings['translate'])
+        target=self.settings.get('target_language','简体中文')
+        index=self.translation_target.findData(target)
+        if index>=0:self.translation_target.setCurrentIndex(index)
+        else:self.translation_target.setEditText(target)
+        self.translate_button.blockSignals(False);self.translation_target.blockSignals(False)
+
+    def change_translation_controls(self,*_):
+        index=self.translation_target.currentIndex()
+        text=self.translation_target.currentText().strip()
+        target=self.translation_target.currentData() if index>=0 and text==self.translation_target.itemText(index) else text
+        if not target or len(target)>80:
+            self.sync_translation_controls();self.notify('请输入 1–80 个字符的目标语言');return
+        choice={'translate':self.translate_button.isChecked(),'target_language':target}
+        if self.closing or all(self.settings.get(k)==v for k,v in choice.items()):return
+        candidate=dict(self.settings,**choice)
+        try:save_settings(candidate)
+        except OSError:
+            self.sync_translation_controls();self.notify('翻译选项未能保存，请检查本机存储空间');return
+        self.apply_translation_settings(candidate)
+        self.notify(('翻译已开启 · '+target) if choice['translate'] else '翻译已关闭，已有译文保留')
+
+    def apply_translation_settings(self,candidate):
+        self.interrupt_active_file_translations(disable=not candidate['translate'])
+        self.settings=candidate
+        self.drafts.entries.clear();self.set_translation_status(None)
+        affected=set()
+        for sid,ident,*_ in self.translator.cancel_queued():
+            if sid.startswith('test:'):continue
+            self.active_jobs.discard(ident)
+            self.history.update(ident,'queued' if self.settings['translate'] else 'disabled')
+            affected.add(sid)
+        self.stale_translation_jobs.update(self.active_jobs)
+        for ident in self.active_jobs:
+            row=self.history.segment(ident)
+            if row:
+                self.history.update(ident,'queued' if self.settings['translate'] else 'disabled')
+                affected.add(row['session_id'])
+        self.sync_translation_controls();self.refresh_provider()
+        self.refresh_desktop();self.render()
+        if self.current_session and self.history.queued(self.current_session):affected.add(self.current_session)
+        for sid in affected:self.pump(sid)
+        self.resume_file_batch_translations()
+        if self.file_dialog:self.file_dialog.refresh()
+
     def sync_live_asr_controls(self):
         model=self.settings.get('asr_model','parakeet')
         language=source_language_for_model(model,self.settings.get('source_language','auto'))
@@ -732,7 +795,7 @@ class Window(QMainWindow):
                 target_language=self.settings.get('target_language','简体中文'))
             metadata.setdefault('source_language','English' if metadata['asr_model']=='parakeet' else job['options'].get('source_language','auto'))
             self.history.add(sid,value['text'],value.get('audio_start_ms',0),value.get('audio_end_ms',1000),
-                'queued' if self.settings['translate'] else 'disabled',value.get('uncertain',False),metadata)
+                'queued' if self.settings['translate'] and job['options'].get('translate',True) else 'disabled',value.get('uncertain',False),metadata)
             # File rows are translated only after the whole transcript exists.
             self.schedule_sessions_refresh();self.render()
         elif kind=='metrics':
@@ -755,7 +818,7 @@ class Window(QMainWindow):
                 self.badge.setText('●  NPU 就绪' if self.worker.engine_key else '需重新加载模型')
                 self.file_queue.set_available(self.ready and not self.capturing)
             if value['status']=='completed' and sid:
-                if self.settings['translate']:
+                if self.settings['translate'] and job['options'].get('translate',True):
                     self.start_file_translation(sid)
                 else:
                     self.update_file_translation_job(sid,{'translation_status':'disabled',
@@ -952,9 +1015,7 @@ class Window(QMainWindow):
     def pump(self,sid):
         if self.closing or not self.settings['translate']:return
         session=self.history.session(sid)
-        if session and session.get('kind')=='file':
-            # File transcripts use one bounded batch pipeline, never per-cue
-            # ordinary translation (including settings changes and retries).
+        if session and (session.get('kind')=='file' or self.history.batch_run(sid)):
             self.start_file_translation(sid)
             return
         queued=self.history.queued(sid,limit=32)
@@ -1110,10 +1171,12 @@ class Window(QMainWindow):
             self._enqueue_file_batches(run_id)
 
     def start_file_translation(self,sid,retry_failed=False):
-        """Plan or resume durable batches for a finished local-file transcript."""
+        """Plan or resume contextual batches for a finished transcript."""
         if self.closing or not sid or not self.settings.get('translate'):return False
         session=self.history.session(sid)
-        if not session or session.get('kind')!='file' or not session.get('ended_at'):return False
+        if not session or not session.get('ended_at'):return False
+        job=self.file_queue.job_for_session(sid)
+        if not retry_failed and not self.history.batch_run(sid) and job and not job['options'].get('translate',True):return False
         rows=self.history.rows(sid)
         if not rows:return False
         target=self.settings.get('target_language','简体中文')
@@ -1135,7 +1198,7 @@ class Window(QMainWindow):
                 self.update_file_translation_job(sid,{'translation_status':'failed',
                     'translation_error':current.get('error','部分批次翻译失败，可在历史记录中重试')})
                 return False
-        if not current and all(str(row.get('zh','') or '').strip() for row in rows):
+        if not current and all(str(row.get('zh','') or '').strip() and row.get('target_language',target)==target for row in rows):
             self.update_file_translation_job(sid,{'translation_status':'completed',
                 'translation_percent':100,'translation_error':''})
             return False
@@ -1157,7 +1220,7 @@ class Window(QMainWindow):
             return False
         revision=self.history.translation_revision(sid)
         run=self.history.batch_run(sid)
-        retranslate_all=False
+        retranslate_all=any(row.get('zh') and row.get('target_language',target)!=target for row in rows)
         if run:
             if run.get('target_language')!=target:
                 retranslate_all=True;run=None
@@ -1187,9 +1250,7 @@ class Window(QMainWindow):
             self.history.set_batch_run_provider(sid,run_id,profile,profile.get('reasoning','auto'))
             pending=self.history.resume_batch_run(sid,run_id)
         else:
-            # An explicit retry on a legacy/complete file session without a
-            # durable plan retranslates all rows for the current target.
-            force_all=retranslate_all or retry_failed
+            force_all=retranslate_all
             batches=plan_batches(rows,profile,self.settings.get('domain_bias'),source,target,
                 only_pending=not force_all)
             if not batches:
@@ -1209,6 +1270,9 @@ class Window(QMainWindow):
                     'translation_done':counts['done'],'translation_total':counts['total'],
                     'translation_flags':self.history.batch_flag_count(sid,run_id)})
             return False
+        for _session,ident,*_ in self.translator.cancel_queued(session=sid):
+            self.active_jobs.discard(ident)
+        self.translation_sessions.pop(sid,None)
         self.batch_active_runs[run_id]=sid
         self.batch_contexts[run_id]={'sid':sid,'profile':profile,'key':key,'source':source,
             'target':target,'rows':{r['id']:r for r in rows},'domain':self.settings.get('domain_bias')}
@@ -1259,6 +1323,8 @@ class Window(QMainWindow):
                 self.update_file_translation_job(sid,{'translation_status':'failed',
                     'translation_error':'源字幕已变化，当前批次未写入；可在历史记录中重试'})
             return
+        for ident in result['translations']:self.drafts.finish(ident)
+        self.set_translation_status(True)
         counts=outcome['counts']
         if run_id in self.batch_contexts:self.batch_contexts[run_id].pop('claim',None)
         if outcome.get('run_finished'):
@@ -1271,7 +1337,7 @@ class Window(QMainWindow):
                     'translation_percent':100,'translation_done':counts['done'],
                     'translation_total':counts['total'],'translation_error':'','translation_flags':flags})
                 session=self.history.session(sid)
-                self.notify('本地文件批量翻译完成'+(f' · {flags} 处译文待核' if flags else '')+
+                self.notify('会话批量翻译完成'+(f' · {flags} 处译文待核' if flags else '')+
                     (' · '+session['title'] if session else ''))
             else:
                 error=(run or {}).get('error') or '部分批次翻译失败，可在历史记录中重试'
@@ -1387,6 +1453,10 @@ class Window(QMainWindow):
                 if sid==self.view_session:self.render()
             return
         self.active_jobs.discard(ident)
+        if ident in self.stale_translation_jobs or self.history.batch_run(sid):
+            self.stale_translation_jobs.discard(ident)
+            self.pump(sid);self.pump_waiting()
+            return
         if not self.history.segment(ident):
             # A deleted session must not strand other work behind a formerly full queue.
             for active_sid in {self.current_session,self.view_session}:
@@ -1407,19 +1477,15 @@ class Window(QMainWindow):
             self.notify('请先选择一条历史记录')
             return
         if not self.settings['translate']:
-            self.notify('请先在设置中启用中文翻译')
+            self.notify('请先开启主界面的翻译开关')
             return
         session=self.history.session(self.view_session)
-        if session and session.get('kind')=='file':
-            self.start_file_translation(self.view_session,retry_failed=True)
-            self.render()
-            self.notify('已提交文件批量补译；已完成批次会保留')
+        if not session or not session.get('ended_at'):
+            self.notify('请先结束当前转录，再按完整上下文分批补译')
             return
-        for row in self.history.retryable(self.view_session):self.history.update(row['id'],'queued')
-        self.set_translation_status(None)
-        self.pump(self.view_session)
+        started=self.start_file_translation(self.view_session,retry_failed=True)
         self.render()
-        self.notify('已提交补译；将使用当前设置中的服务与模型')
+        if started:self.notify('已提交上下文分批补译；当前目标语言的已完成译文会保留')
 
     def open_settings(self,*_,page=None):
         if self._in_tray:self.restore_from_tray()
@@ -1442,24 +1508,11 @@ class Window(QMainWindow):
             self.preview_desktop(self.dialog.desktop_editor.values())
         if self.worker:self.dialog.gain_preview.connect(self.worker.update_gain)
         if self.dialog.exec()==SettingsDialog.DialogCode.Accepted:
-            self.interrupt_active_file_translations(disable=not self.dialog.settings['translate'])
-            self.settings=self.dialog.settings
-            self.drafts.entries.clear()
-            self.set_translation_status(None)
+            self.apply_translation_settings(self.dialog.settings)
             if self.worker:self.worker.update_gain(self.settings.get('agc'))
-            affected=set()
-            for sid,ident,*_ in self.translator.cancel_queued():
-                if sid.startswith('test:'):continue
-                self.active_jobs.discard(ident)
-                self.history.update(ident,'queued' if self.settings['translate'] else 'disabled')
-                affected.add(sid)
             self.apply_display()
             self.sync_live_asr_controls()
-            self.refresh_provider()
             self.notify('设置已保存')
-            if self.current_session:self.pump(self.current_session)
-            for sid in affected:self.pump(sid)
-            self.resume_file_batch_translations()
         else:
             self.apply_display()
             if self.worker:self.worker.update_gain(self.settings.get('agc'))

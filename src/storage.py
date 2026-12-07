@@ -53,7 +53,7 @@ def final_delivery_words(value=35):
 
 
 def default_settings():
-    return {'version': 3, 'main_layout_version':2, 'selected_profile': 'deepseek', 'translate': True,
+    return {'version': 3, 'main_layout_version':2, 'selected_profile': 'deepseek', 'translate': True, 'file_translate_default': True,
         'show_source':True,'show_translation':True,'show_pending_source':False,'progressive_translation':True,'progressive_translation_limit':2,'progressive_translation_interval':1.,
         'close_to_tray':True,'minimize_to_tray':True,
         'asr_model':'parakeet','source_language':'auto','target_language':'简体中文','agc':dict(DEFAULT_AGC),'feature_backend':'numpy','domain_bias':default_domain_bias(),'desktop_captions':default_desktop_captions(),
@@ -93,7 +93,7 @@ def load_settings(directory=DATA):
     defaults['audio_source']=normalize_audio_source(saved.get('audio_source'),legacy=defaults.get('microphone_name',''))
     defaults['show_source'],defaults['show_translation']=caption_visibility(defaults)
     if type(defaults['show_pending_source']) is not bool:defaults['show_pending_source']=False
-    for key in ('close_to_tray','minimize_to_tray','progressive_translation'):
+    for key in ('close_to_tray','minimize_to_tray','progressive_translation','file_translate_default'):
         if type(defaults[key]) is not bool:defaults[key]=True
     defaults['progressive_translation_limit']=preview_limit(defaults.get('progressive_translation_limit'))
     defaults['progressive_translation_interval']=preview_interval(defaults.get('progressive_translation_interval'))
@@ -113,6 +113,7 @@ def save_settings(settings, directory=DATA):
     directory.mkdir(parents=True, exist_ok=True)
     # Keys are not accepted by the settings schema; they live in Credential Manager.
     clean = {k: settings.get(k,value) for k,value in default_settings().items()}
+    clean['file_translate_default']=settings.get('file_translate_default') if type(settings.get('file_translate_default')) is bool else True
     clean['progressive_translation_limit']=preview_limit(settings.get('progressive_translation_limit'))
     clean['progressive_translation_interval']=preview_interval(settings.get('progressive_translation_interval'))
     clean['confirmation_wait']=confirmation_wait(settings.get('confirmation_wait'))
@@ -613,8 +614,8 @@ class History:
 
     def resumable_batch_runs(self):
         return [dict(row) for row in self.db.execute('''
-            SELECT r.* FROM batch_runs r JOIN file_sessions f ON f.session_id=r.session_id
-            WHERE r.status IN ('translating','interrupted','preparing')
+            SELECT r.* FROM batch_runs r JOIN sessions s ON s.id=r.session_id
+            WHERE s.ended_at IS NOT NULL AND r.status IN ('translating','interrupted','preparing')
             ORDER BY r.updated_at''')]
 
     def close(self):

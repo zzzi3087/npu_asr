@@ -18,8 +18,9 @@ TEMP = tempfile.TemporaryDirectory(prefix='file-context-', ignore_cleanup_errors
 os.environ['PARAKEET_DATA_DIR'] = str(Path(TEMP.name) / 'data')
 from PySide6.QtWidgets import QApplication, QWidget
 from domain_bias import default_domain_bias
-from file_batch_translation import FileBatchTranslator, plan_batches, job_from_record
+from file_batch_translation import FileBatchTranslator, plan_batches, job_from_record, estimate_tokens
 from file_review_dialog import FileReviewDialog
+from progressive_captions import DraftCaptions
 from storage import History, default_settings
 import app
 
@@ -134,7 +135,11 @@ class Harness(QWidget):
         self.review_dialogs = {}
         self.closing = self._closed = False
         self.messages = []
-        self.file_queue = type('Queue', (), {'translation_update': lambda *a: None})()
+        self.file_queue = type('Queue', (), {'translation_update': lambda *a: None, 'job_for_session': lambda *a: None})()
+        self.translator = type('Translator', (), {'cancel_queued': lambda *a, **kw: []})()
+        self.active_jobs = set()
+        self.translation_sessions = {}
+        self.drafts = DraftCaptions()
     def profile(self): return PROFILE
     def update_file_translation_job(self, *args): pass
     def set_translation_status(self, *args): pass
@@ -158,8 +163,7 @@ def test_first_time_context_and_review():
     domain['profiles'][0]['preferred_names'] = {'简体中文': {'Schwarzschild': '施瓦西'}}
     window.settings['domain_bias'] = domain
     sid = history.create_session('Historical local file', PROFILE, kind='file')
-    # A 2300-token early sentence forces a separate batch, followed by a short
-    # preceding sentence which fits the following batch's 500-token context.
+    # The large first sentence forces a batch boundary before the final sentence.
     texts = [' '.join(['Observation'] * 1450) + '.', 'Schwarzschild observes', 'the detector.',
              ' '.join(['Signal'] * 220) + '.', 'Schwarzschild follows the result.']
     ids = [history.add(sid, text, i * 1000, i * 1000 + 900) for i, text in enumerate(texts)]
@@ -226,12 +230,60 @@ def test_first_time_context_and_review():
     history.close()
 
 
+def test_retry_preserves_completed_batches():
+    history = History(Path(TEMP.name) / 'retry.db')
+    transport = Transport(lambda payload, count: {row['id']: '已补译。' for row in payload['translate']})
+    window = Harness(history, transport)
+    sid = history.create_session('Partially translated history', PROFILE)
+    ids = [history.add(sid, 'Observation ' * 140 + '.', i * 1000, i * 1000 + 900) for i in range(30)]
+    history.finish(sid)
+    rows = history.rows(sid)
+    raw = [(r['id'], r['en'], r['start_ms'], r['end_ms']) for r in rows]
+    batches = plan_batches(rows, PROFILE)
+    assert len(batches) == 3
+    batches[1]['items'].update(before=[], after=[], before_ids=[], prior=[])
+    revision = history.translation_revision(sid)
+    run = history.create_batch_run(sid, revision, PROFILE, '简体中文', 'auto', batches)
+    flag = {'id': ids[0], 'kind': 'quantity', 'source': '3', 'target': '5'}
+    for index, batch in enumerate(batches):
+        claimed = history.claim_batch(sid, run, batch['batch_id'])
+        if index == 1:
+            assert history.fail_batch(sid, run, batch['batch_id'], claimed['claim'], 'fixture failure')['ok']
+        else:
+            values = {item['id']: '保留已批准译文。' for item in batch['items']['target']}
+            assert history.apply_batch_translations(sid, run, batch['batch_id'], claimed['claim'],
+                revision, values, [flag] if index == 0 else [])['ok']
+    before = [record for record in history.batches_for_run(sid, run) if record['status'] == 'done']
+    assert history.batch_run(sid)['status'] == 'failed'
+    with patch.object(app, 'get_key', return_value='fixture-key'):
+        assert window.start_file_translation(sid, retry_failed=True)
+        assert history.batch_run(sid)['run_id'] == run
+        assert window.file_batches.jobs.qsize() == 1
+        window.file_batches.complete_next(window)
+    assert history.batch_run(sid)['status'] == 'completed'
+    assert before == [record for record in history.batches_for_run(sid, run) if record['batch_id'] != batches[1]['batch_id']]
+    assert len(transport.payloads) == 1
+    payload = transport.payloads[0]
+    assert [row['id'] for row in payload['translate']] == [row['id'] for row in batches[1]['items']['target']]
+    assert 500 < sum(map(estimate_tokens, payload['context_before'])) <= 2000
+    assert 300 < sum(map(estimate_tokens, payload['context_after'])) <= 1000
+    assert payload['prior_translated']
+    assert history.review_cues(sid)[0]['flags'] == [flag]
+    assert [(r['id'], r['en'], r['start_ms'], r['end_ms']) for r in history.rows(sid)] == raw
+    assert all(history.segment(row['id'])['zh'] == '保留已批准译文。'
+               for batch in (batches[0], batches[2]) for row in batch['items']['target'])
+    window.close()
+    history.close()
+
+
 if __name__ == '__main__':
     try:
         test_missing_only()
         test_focused_only()
         test_first_time_context_and_review()
+        test_retry_preserves_completed_batches()
         print(json.dumps(dict(missing_ids_only=True, focused_flagged_ids_only=True,
+            retry_preserves_completed_flags=True, durable_retry_refreshes_context=True,
             sentence_groups_on_wire=True, preferred_names_priority_on_wire=True,
             newly_committed_prior_translations_on_wire=True, historical_single_cue_retry=True,
             original_ids_and_timestamps_retained=True, stale_review_result_discarded=True), indent=2))

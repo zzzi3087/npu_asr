@@ -184,8 +184,9 @@ class Timeline:
 
 
 class Recognizer:
-    def __init__(self, engine, emit, quiet=True, interval=1.5, segmentation='balanced',agc=None,gain_provider=None,progressive=False,progressive_limit=2,progressive_interval=1.,confirmation_wait=6.,final_delivery_wait=4.,final_delivery_words=35,final_delivery_enabled=True,final_delivery_clock=None):
+    def __init__(self, engine, emit, quiet=True, interval=1.5, segmentation='balanced',agc=None,gain_provider=None,progressive=False,progressive_limit=2,progressive_interval=1.,confirmation_wait=6.,final_delivery_wait=4.,final_delivery_words=35,final_delivery_enabled=True,final_delivery_clock=None,file_mode=False):
         self.engine = engine
+        self.file_mode = file_mode
         from progressive_captions import StablePrefix
         self.prefix=StablePrefix(progressive_limit,progressive_interval) if progressive else None
         self.agc=DynamicGain(agc)
@@ -402,7 +403,8 @@ class Recognizer:
         if trigger and not stop:
             self.force_pending(trigger,self.clock/16000)
             return
-        if not final and not due:
+        capacity = self.file_mode and self.size + 512 > self.engine.max_samples
+        if not final and not due and not capacity:
             return
         if len(self.audio) > self.engine.max_samples:
             excess = len(self.audio) - self.engine.max_samples
@@ -439,8 +441,15 @@ class Recognizer:
                 self.stable_voice=self.last_voice_clock
         self.latest=result
         self.last_infer = self.clock
-        new, preview = self.timeline.update(result['words'], self.base/16000, self.clock/16000, final,
+        words = result['words']
+        if capacity and not final:
+            # Keep the last second unconfirmed and two seconds of overlapping audio.
+            cutoff = (self.size - 16000) / 16000
+            words = [(word,stamp) for word,stamp in words if stamp < cutoff]
+        new, preview = self.timeline.update(words, self.base/16000, self.clock/16000, final or capacity,
             language=getattr(self.engine,'language','English'))
+        if capacity and not final:
+            preview = [(word,self.base/16000+stamp) for word,stamp in result['words'] if stamp >= cutoff]
         self.pending_preview=preview
         hypothesis,ends=timed_hypothesis(result,self.base/16000)
         events = self.segmenter.update(new,hypothesis,self.clock/16000,uncertain=self.timeline.last_forced,
@@ -472,6 +481,10 @@ class Recognizer:
                 trigger=self.delivery.trigger(self.pending_text())
                 if not trigger or not self.force_pending(trigger,self.clock/16000):break
             self.reset()
+        elif capacity:
+            trim = (self.size - 32000) // 512 * 512
+            self.storage[:self.size-trim] = self.storage[trim:self.size]
+            self.size -= trim;self.base += trim;self.latest = None
         elif self.size>=192000 and self.timeline.confirmed:
             # Retain at least six seconds and 0.8 s before the latest confirmed
             # word. Only confirmed audio can leave the inference window.

@@ -112,10 +112,10 @@ for batch in planned:
     before_tokens = sum(estimate_tokens(text) for text in payload['before'])
     after_tokens = sum(estimate_tokens(text) for text in payload['after'])
     visible = batch['target_tokens'] + before_tokens + after_tokens
-    assert visible <= 2800, visible
+    assert visible <= 5000, visible
     assert batch['source_tokens'] == visible
     assert batch['target_tokens'] <= 2000
-    assert before_tokens <= 500 and after_tokens <= 300
+    assert before_tokens <= 2000 and after_tokens <= 1000
     for item in payload['target']:
         assert set(item) == {'id', 'seq', 'hash', 'unit'}
         assert not any('time' in key or 'ms' in key for key in item)
@@ -138,8 +138,8 @@ assert body['reasoning_effort'] == 'high'
 assert body['model'] == 'deepseek-flash'
 default_budget = provider_budgets(deepseek)
 assert default_budget['target'] == 2000
-assert default_budget['before'] == 500 and default_budget['after'] == 300
-assert default_budget['source'] == default_budget['visible'] == 2800
+assert default_budget['before'] == 2000 and default_budget['after'] == 1000
+assert default_budget['source'] == default_budget['visible'] == 5000
 for mode, expected in [('low', 'low'), ('medium', 'high'), ('high', 'high'), ('max', 'max')]:
     mode_cap = reasoning_capability(dict(deepseek, reasoning=mode))
     _, _, mode_body = structured_request_payload(dict(deepseek, reasoning=mode),
@@ -198,8 +198,8 @@ assert not reasoning_capability(custom_off)['error']
 assert '未验证' in capability_status(custom_off)
 custom_budget = provider_budgets(custom_off)
 assert custom_budget['target'] < 2000
-assert 0 < custom_budget['target'] <= custom_budget['source'] <= 2800
-assert custom_budget['before'] <= 500 and custom_budget['after'] <= 300
+assert 0 < custom_budget['target'] <= custom_budget['source'] <= 5000
+assert custom_budget['before'] <= 2000 and custom_budget['after'] <= 1000
 # A tighter provider buys source room for the target before optional context.
 import file_batch_translation as file_batch_module
 real_capability = file_batch_module.reasoning_capability
@@ -353,11 +353,11 @@ except BatchTranslationError as error:
     assert '未发送请求' in str(error)
 assert huge_transport.calls == []
 
-# A single cue larger than the whole 2800-token source window cannot be split
+# A single cue larger than the whole 5000-token source window cannot be split
 # without breaking its ID/timestamp contract; fail before any billable request.
-over_rows = [row('over', 1, '字' * 2600)]
+over_rows = [row('over', 1, '字' * 4600)]
 over_plan = plan_batches(over_rows, base_profile())[0]
-assert over_plan['target_tokens'] > 2800
+assert over_plan['target_tokens'] > 5000
 over_record = {'session_id':'over', 'run_id':'over-run', 'batch_id':'over-batch',
     'claim':'over-claim', 'items':json.dumps(over_plan['items'], ensure_ascii=False)}
 over_job = job_from_record(over_record, over_rows, base_profile(), 'k', 'auto', '简体中文', None)
@@ -385,7 +385,7 @@ allowed = cap_trim['context_tokens'] - cap_trim['max_output'] - 256
 assert _json_tokens(fitted) + estimate_tokens(fitted_system) <= allowed + 1
 assert len(fitted['context_before']) + len(fitted['context_after']) < 2
 
-# Outbound mock payloads: the planner's 500/2000/300 source caps must survive
+# Outbound mock payloads: the planner's 2000/2000/1000 source caps must survive
 # into the actual request JSON for start, middle, end, missing-context and
 # constrained-provider cases. Context is never padded and prior translations
 # carry id+translation only (their source is already in context_before).
@@ -410,8 +410,8 @@ for batch, request in zip(payload_batches, sent):
     before_tokens = sum(estimate_tokens(text) for text in request['context_before'])
     after_tokens = sum(estimate_tokens(text) for text in request['context_after'])
     assert target_tokens <= 2000
-    assert before_tokens <= 500 and after_tokens <= 300
-    assert target_tokens + before_tokens + after_tokens <= 2800
+    assert before_tokens <= 2000 and after_tokens <= 1000
+    assert target_tokens + before_tokens + after_tokens <= 5000
     assert request['translate'] and all(item['id'] and item['text'] for item in request['translate'])
     assert all(str(text).strip() for text in request['context_before'] + request['context_after'])
     assert all(set(pair) == {'id', 'translation'} for pair in request['prior_translated'])
@@ -437,14 +437,14 @@ prior_batches, prior_sent = outbound_payloads(prior_rows, base_profile())
 assert prior_sent[0]['prior_translated'] == [{'id':'prior0', 'translation':'已批准的前句。'}]
 assert 'Approved preceding sentence.' in prior_sent[0]['context_before'][0]
 
-# A translated row outside the selected 500-token preceding window must not
+# A translated row outside the selected 2000-token preceding window must not
 # reappear in prior_translated (which would be extra source/payload).
 overflow_rows = [
-    row('far', 1, 'Far approved sentence ' + ('preceding context words ' * 35).strip() + '.',
+    row('far', 1, 'Far approved sentence ' + ('preceding context words ' * 145).strip() + '.',
         zh='远端旧译。', status='done')]
 for index in range(2, 6):
     overflow_rows.append(row(f'mid{index}', index,
-        f'Mid approved sentence {index} ' + ('preceding context words ' * 35).strip() + '.',
+        f'Mid approved sentence {index} ' + ('preceding context words ' * 145).strip() + '.',
         status='done'))
 overflow_rows.append(row('goal', 6, 'Target sentence for the overflow check.'))
 overflow_batch, overflow_sent = outbound_payloads(overflow_rows, base_profile())
@@ -454,7 +454,7 @@ assert overflow_batch[0]['items']['prior'] == []
 assert overflow_sent[0]['prior_translated'] == []
 
 # Constrained provider: source room shrinks within the caps and the outbound
-# payload never reports the normal 2800-token window as available.
+# payload never reports the normal 5000-token window as available.
 import file_batch_translation as file_batch_module
 real_capability = file_batch_module.reasoning_capability
 try:
@@ -465,14 +465,14 @@ try:
     constrained_budget = provider_budgets(constrained_profile)
     assert constrained_budget['source'] == 1352
     assert constrained_budget['target'] == 746
-    assert constrained_budget['before'] == 500 and constrained_budget['after'] == 106
+    assert constrained_budget['before'] == 606 and constrained_budget['after'] == 0
     constrained_batches, constrained_sent = outbound_payloads(payload_rows, constrained_profile)
     for request in constrained_sent:
         target_tokens = sum(estimate_tokens(item['text']) for item in request['translate'])
         before_tokens = sum(estimate_tokens(text) for text in request['context_before'])
         after_tokens = sum(estimate_tokens(text) for text in request['context_after'])
         assert target_tokens <= constrained_budget['target']
-        assert before_tokens <= 500 and after_tokens <= 300
+        assert before_tokens <= 2000 and after_tokens <= 1000
         assert target_tokens + before_tokens + after_tokens <= constrained_budget['source']
 finally:
     file_batch_module.reasoning_capability = real_capability
@@ -692,11 +692,11 @@ try:
         commands=queue.Queue(), update_gain=lambda *_: None)
     window.settings.update(translate=True, target_language='简体中文')
 
-    def run_file_job(ident, texts):
+    def run_file_job(ident, texts, translate=True):
         profile = window.profile()
         sid = window.history.create_session('文件 · '+ident, profile, kind='file')
         job = {'id':ident, 'path':ident+'.wav', 'name':ident+'.wav',
-            'options':{'asr_model':'parakeet','source_language':'English'},
+            'options':{'asr_model':'parakeet','source_language':'English','translate':translate},
             'status':'transcribing','percent':50,'stage_percent':50,'session':sid,
             'error':'','analysis':None}
         window.file_queue.jobs.append(job); window.file_queue.active=ident
@@ -775,6 +775,40 @@ try:
     assert wait_until(lambda: all(r['zh'] for r in window.history.rows(sid3)), 6000)
     assert job3['translation_status'] == 'completed'
     assert ordinary.jobs.empty()
+    calls=len(transport.calls)
+    skipped,skipped_job=run_file_job('fixture-no-translation',['Opted out sentence.'],translate=False)
+    settle(100);window.pump(skipped);settle(100)
+    assert len(transport.calls)==calls and not window.history.batch_run(skipped)
+    assert all(r['status']=='disabled' and not r['zh'] for r in window.history.rows(skipped))
+    window.retry_current()
+    assert wait_until(lambda: window.history.batch_run(skipped)['status']=='completed')
+    assert window.history.rows(skipped)[0]['zh'] and not skipped_job['options']['translate']
+
+    live=window.history.create_session('Realtime contextual retry',window.profile())
+    for index in range(32):
+        window.history.add(live,('Context for speech transcription ' * 35)+f'{index}.',index*2000,index*2000+1500,
+            'disabled',metadata={'source_language':'English','target_language':'简体中文'})
+    first=window.history.rows(live)[0]
+    window.history.update(first['id'],'done','Retained approved translation.')
+    window.current_session=window.view_session=live
+    calls=len(transport.calls);window.retry_current();settle(100)
+    assert len(transport.calls)==calls and not window.history.batch_run(live)
+    window.history.finish(live)
+    late=window.history.rows(live)[1]['id'];window.active_jobs.add(late)
+    window.retry_current()
+    assert window.history.session(live)['kind']!='file'
+    assert window.history.resumable_batch_runs()
+    window.on_translation(live,late,'STALE ordinary response',True)
+    assert window.history.segment(late)['zh']!='STALE ordinary response'
+    assert wait_until(lambda: window.history.batch_run(live)['status']=='completed',12000)
+    assert window.history.segment(first['id'])['zh']=='Retained approved translation.'
+    assert ordinary.jobs.empty()
+    live_payloads=[payload_of(call['body']) for call in transport.calls[calls:]]
+    assert len(live_payloads)>1 and any(p['context_before'] and p['context_after'] for p in live_payloads)
+    assert all('start_ms' not in item and 'end_ms' not in item for p in live_payloads for item in p['translate'])
+    calls=len(transport.calls);window.retry_current();settle(100)
+    assert len(transport.calls)==calls
+    assert all(r['zh'] for r in window.history.rows(live))
     window.batch_active_runs.clear()
 finally:
     window.request_quit()
@@ -782,7 +816,7 @@ finally:
         window.close()
 
 print(json.dumps({'planner_unique_coverage': True, 'budget_trimmed': True,
-    'source_window_500_2000_300': True, 'outbound_payload_caps': True,
+    'source_window_2000_2000_1000': True, 'outbound_payload_caps': True,
     'prior_id_translation_only': True, 'constrained_provider_shrinks_context': True,
     'oversize_source_window_rejected': True,
     'natural_readonly_context': True, 'thinking_explicit_provider_fields': True,

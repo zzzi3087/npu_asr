@@ -75,9 +75,11 @@ def settle(ms=30):
     loop=QEventLoop();QTimer.singleShot(ms,loop.quit);loop.exec()
 class ManualTranslator(Translator):
     def start(self):pass
-app.Translator=ManualTranslator;app.get_key=lambda _profile:''
+class ManualBatchTranslator(app.FileBatchTranslator):
+    def start(self):pass
+app.Translator=ManualTranslator;app.FileBatchTranslator=ManualBatchTranslator;app.get_key=lambda _profile:''
 s=default_settings();s['desktop_captions']['enabled']=True
-s['profiles']=[dict(id='fixture',name='Fixture',protocol='openai',base_url='http://127.0.0.1/v1',model='fixture',auth='none',extra={})]
+s['profiles']=[dict(id='fixture',name='Fixture',protocol='openai',base_url='http://127.0.0.1/v1',model='fixture',auth='none',reasoning='off',extra={})]
 s['selected_profile']='fixture';save_settings(s)
 w=app.Window(start_workers=False);w.show();settle()
 try:
@@ -102,13 +104,20 @@ try:
     assert '探测器测量多种粒子' in w.browser.toPlainText() and w.translation_warning.isVisible()
     exported=root/'result.srt';assert export_session(w.history,sid,exported)==1
     text=exported.read_text('utf-8-sig');assert long in text and '探测器测量多种粒子' not in text
-    w.retry_current();retry=w.translator.jobs.get_nowait();assert retry[2]==long
-    w.on_translation(sid,row['id'],'完整句子译文。',True);w.render_now();settle()
+    w.retry_current();assert w.translator.jobs.empty() and w.file_batches.jobs.empty()
+    w.capturing=False;w.history.finish(sid)
+    w.retry_current();retry=w.file_batches.jobs.get_nowait()
+    assert retry['target']==[{'id':row['id'],'seq':row['seq'],'text':long}]
+    event={key:retry[key] for key in ('session_id','run_id','batch_id','claim')}
+    w.on_file_batch_done(dict(event,translations={row['id']:'完整句子译文。'}));w.render_now();settle()
+    assert not w.drafts.entries
     assert '完整句子译文。' in w.browser.toPlainText() and '临时译文' not in w.browser.toPlainText()
     assert '探测器测量多种粒子' not in w.browser.toPlainText() and len(w.history.rows(sid))==1
     assert w.desktop.pairs[-1]==(long,'完整句子译文。')
     w.on_translation(sid,ident,'迟到的旧译文',True);w.render_now();assert '迟到的旧译文' not in w.browser.toPlainText()
     # Queue pressure and unavailable API skip requests, but retain raw display.
+    sid=w.history.create_session('Next live preview fixture',w.profile())
+    w.current_session=w.view_session=sid;w.capturing=True
     value=dict(draft,sentence_id=1)
     w.settings['progressive_translation']=False;w.on_event('provisional',value);assert not w.drafts.entries
     w.settings['progressive_translation']=True;w.active_jobs.add('busy');w.on_event('provisional',value)
