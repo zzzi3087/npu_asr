@@ -76,8 +76,8 @@ def main():
         dialog.reject();dialog.deleteLater();w.apply_display();qt.processEvents()
         result['four_palettes_and_system_theme']=True
         w.open_files();qt.processEvents()
-        assert w.file_dialog.tree.columnCount()==5 and w.file_dialog.normalize.text()=='自动调整响度'
-        assert w.file_dialog.tree.headerItem().text(4)=='转录后翻译'
+        assert w.file_dialog.tree.columnCount()==7
+        assert [w.file_dialog.tree.headerItem().text(i) for i in range(7)]==['文件','翻译','响度','降噪','状态','处理进度','模型']
         assert w.translate_button.isChecked()==w.settings['translate']
         assert w.translation_target.currentData()==w.settings['target_language']
         assert w.settings['file_translate_default'] is True

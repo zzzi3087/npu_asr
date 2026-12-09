@@ -463,6 +463,30 @@ def test_clear_while_dragging():
     window.close();settle(100)
 
 
+# 12. A paused reader approaching the top loads older rows without any click,
+# and scrolling back down then up again reloads them the same way.
+def test_auto_load_older():
+    window=new_window();sid=make_session(window,1000,translations=False)
+    assert len(window.browser.visible_rows())==100
+    bar=window.browser.verticalScrollBar()
+    wheel(window.browser,120);settle(60)
+    assert not window.browser.following
+    bar.setValue(0);settle(250)
+    loaded=window.browser.visible_rows()
+    assert len(loaded)>100 and min(row['seq'] for row in loaded)<900,len(loaded)
+    assert window.more_rows.isVisible()
+    QTest.keyClick(window.browser,Qt.Key.Key_End);settle(250)
+    assert window.browser.following
+    assert len(window.browser.visible_rows())==100
+    wheel(window.browser,120);settle(60)
+    assert not window.browser.following
+    bar.setValue(0);settle(250)
+    again=window.browser.visible_rows()
+    assert len(again)>100 and min(row['seq'] for row in again)<900,len(again)
+    window.close();settle(80)
+    return dict(rows_after_auto_load=len(loaded),rows_after_second_auto_load=len(again))
+
+
 # 11. A bounded view never removes persistent history from exports.
 def test_export_retained():
     window=new_window();sid=make_session(window,1000,translations=False)
@@ -532,6 +556,7 @@ def main():
     summary['rows_by_ids']=test_rows_by_ids_plan()
     test_clear_while_dragging();summary['clear_while_dragging']=True
     summary['export_rows_retained']=test_export_retained()
+    summary['auto_load_older']=test_auto_load_older()
     summary['performance']=test_performance()
     test_no_idle_work();summary['no_idle_document_churn']=True
     summary['notes']='Offscreen timings are edit-call diagnostics, not CPU or power guarantees.'

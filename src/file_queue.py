@@ -25,8 +25,14 @@ def file_asr_options(value=None,strict=False):
 
 ACTIVE={'loading','analyzing','preparing','transcribing'}
 FINISHED={'completed','failed','cancelled','interrupted'}
+OPTION_KEYS=('asr_model','source_language','normalize','highpass')
+OPTION_DEFAULTS={'asr_model':'parakeet','source_language':'auto','normalize':True,'highpass':False}
 LABELS={'queued':'等待中','loading':'准备 NPU','analyzing':'检查响度','preparing':'预处理',
     'transcribing':'NPU 转录','completed':'转录完成','failed':'失败','cancelled':'已取消','interrupted':'上次中断'}
+
+
+def option_snapshot(options):
+    return {key:options.get(key,OPTION_DEFAULTS[key]) for key in OPTION_KEYS}
 
 
 class FileQueue(QObject):
@@ -94,6 +100,29 @@ class FileQueue(QObject):
         job['options']['translate']=bool(enabled)
         self.save();self.changed.emit()
 
+    def set_option(self,ident,key,enabled):
+        if key not in ('normalize','highpass'):return False
+        job=self.find(ident)
+        # A running job already received its preprocessing snapshot.
+        if not job or job['status'] in ACTIVE:return False
+        job['options'][key]=bool(enabled)
+        self.save();self.changed.emit();return True
+
+    def set_model(self,ident,model):
+        job=self.find(ident)
+        # A running job already loaded the model it was dispatched with.
+        if not job or job['status'] in ACTIVE:return False
+        job['options'].update(file_asr_options({'asr_model':model,
+            'source_language':job['options'].get('source_language','auto')}))
+        self.save();self.changed.emit();return True
+
+    def option_drift(self,ident):
+        """Options that no longer match what the last run actually used."""
+        job=self.find(ident)
+        if not job or not job.get('applied'):return []
+        current=option_snapshot(job['options'])
+        return [key for key in OPTION_KEYS if current[key]!=job['applied'].get(key)]
+
     def find(self,ident):return next((job for job in self.jobs if job['id']==ident),None)
 
     def job_for_session(self,session_id):
@@ -118,6 +147,7 @@ class FileQueue(QObject):
         job=next((job for job in self.jobs if job['status']=='queued'),None)
         if not job:return
         self.active=job['id'];job.update(status='loading',percent=0,error='')
+        job['applied']=option_snapshot(job['options'])
         self.save();self.changed.emit();self.dispatch.emit(job)
 
     def update(self,ident,kind,value):

@@ -86,9 +86,21 @@ try:
     layout_session=w.history.create_session('Long history layout fixture',w.profile())
     for index in range(150):
         w.history.add(layout_session,'Caption layout fixture.',index*1000,index*1000+800,'disabled')
-    w.history.finish(layout_session)
     w.current_session=w.view_session=layout_session;w.render_now();settle()
-    assert w.more_rows.isVisible()
+    assert w.more_rows.isVisible() and len(w.browser.visible_rows())==100
+    w.history.finish(layout_session);w.render_now();settle()
+    assert not w.more_rows.isVisible() and len(w.browser.visible_rows())==150
+    assert w.reading_mode() and not w.asr_selection.isVisible() and not w.source_summary.isVisible()
+    assert not w.desktop_button.isVisible() and not w.preview_frame.isVisible()
+    w.set_sidebar_visible(False);settle()
+    assert not w.sidebar_frame.isVisible() and w.sidebar_restore.isVisible()
+    w.toggle_sidebar();settle()
+    assert w.sidebar_frame.isVisible() and not w.sidebar_restore.isVisible()
+    w.capturing=True;w.render_now();settle()
+    assert not w.reading_mode() and w.asr_selection.isVisible() and w.preview_frame.isVisible()
+    w.capturing=False;w.render_now();settle()
+    assert w.reading_mode()
+    w.current_session=w.view_session=layout_session;w.render_now();settle()
     for width,height in ((1220,830),(860,620)):
         w.resize(width,height);settle()
         assert w.width()==width,(width,w.width())
@@ -103,17 +115,32 @@ try:
     d.model_combo.setCurrentIndex(d.model_combo.findData('qwen3-asr-1.7b'))
     d.language_combo.setCurrentIndex(d.language_combo.findData('Chinese'))
     d.add_paths(paths[:1]);settle()
-    first_job=w.file_queue.jobs[0];first_item=d.items[first_job['id']][0]
-    assert not first_job['options']['translate'] and first_item.checkState(4)==Qt.CheckState.Unchecked
-    first_item.setCheckState(4,Qt.CheckState.Checked)
+    first_job=w.file_queue.jobs[0];first_boxes=d.items[first_job['id']][3]
+    assert not first_job['options']['translate'] and not first_boxes[0].isChecked()
+    first_boxes[0].setChecked(True)
     assert first_job['options']['translate']
-    first_item.setCheckState(4,Qt.CheckState.Unchecked)
+    first_boxes[0].setChecked(False)
     assert not first_job['options']['translate']
     w.settings['file_translate_default']=True
     d.model_combo.setCurrentIndex(d.model_combo.findData('mega-asr'))
     d.language_combo.setCurrentIndex(d.language_combo.findData('Japanese'))
     d.add_paths(paths[1:2]);settle();assert not w.file_queue.active
     assert w.file_queue.jobs[1]['options']['translate'] and not first_job['options']['translate']
+    assert [d.tree.headerItem().text(i) for i in range(7)]==['文件','翻译','响度','降噪','状态','处理进度','模型']
+    assert not hasattr(d,'normalize') and not hasattr(d,'highpass')
+    d.add_paths(paths[2:3]);settle();third_job=w.file_queue.jobs[2]
+    third_combo=d.items[third_job['id']][2];third_boxes=d.items[third_job['id']][3]
+    assert third_combo.currentData()=='mega-asr'
+    assert third_boxes[1].isChecked() and not third_boxes[2].isChecked()
+    third_boxes[1].setChecked(False);third_boxes[2].setChecked(True)
+    assert not third_job['options']['normalize'] and third_job['options']['highpass']
+    third_combo.setCurrentIndex(third_combo.findData('parakeet'))
+    assert third_job['options']['asr_model']=='parakeet' and third_job['options']['source_language']=='auto'
+    assert d.items[third_job['id']][2].currentData()=='parakeet'
+    persisted=FileQueue(path=w.file_queue.path).find(third_job['id'])['options']
+    assert persisted['asr_model']=='parakeet' and persisted['highpass'] and not persisted['normalize']
+    w.file_queue.remove(third_job['id']);settle()
+    assert len(w.file_queue.jobs)==2 and third_job['id'] not in d.items
     if artifact:d.grab().save(str(Path(artifact)/'file-translation-options.png'))
     assert w.settings['asr_model']=='parakeet' and w.settings['source_language']=='auto'
     w.settings.update(asr_model='qwen3-asr-1.7b',source_language='German');d.refresh()
@@ -122,6 +149,13 @@ try:
     first=w.file_queue.find(ident);sid=first['session'];assert sid and w.source_summary.text().endswith('本地文件')
     command,args=w.worker.commands.get_nowait();assert command=='file' and args['id']==ident
     assert args['options']['asr_model']=='qwen3-asr-1.7b' and args['options']['source_language']=='Chinese'
+    assert args['options']['normalize'] is True and args['options']['highpass'] is False
+    assert not w.file_queue.option_drift(ident)
+    assert not d.items[ident][2].isEnabled() and not d.items[ident][3][1].isEnabled() and not d.items[ident][3][2].isEnabled()
+    assert d.items[ident][3][0].isEnabled()
+    assert w.file_queue.set_model(ident,'mega-asr') is False and w.file_queue.set_option(ident,'highpass',True) is False
+    assert first['options']['asr_model']=='qwen3-asr-1.7b' and not first['options']['highpass']
+    assert not w.file_queue.option_drift(ident)
     assert not w.capturing and w.start.text()=='取消文件转录'
     event=lambda kind,value:w.on_event('file_event',{'id':ident,'kind':kind,'value':value})
     event('progress',{'stage':'transcribing','percent':50,'stage_percent':40})
@@ -132,14 +166,26 @@ try:
     w.current_session=w.view_session=sid;w.new_session_view();assert w.current_session==sid
     w.file_queue.pause(True);w.toggle();assert w.worker.file_cancel.is_set() and w.worker.download_cancel.is_set()
     event('done',{'status':'cancelled'});settle();assert w.file_queue.active is None
+    assert d.items[ident][2].isEnabled() and d.items[ident][3][1].isEnabled()
+    d.items[ident][2].setCurrentIndex(d.items[ident][2].findData('mega-asr'))
+    assert 'asr_model' in w.file_queue.option_drift(ident)
+    assert '待重试生效' in d.items[ident][0].text(4)
+    d.tree.setCurrentItem(d.items[ident][0]);settle()
+    assert '上次转录实际使用' in d.details.text()
     assert w.history.session(sid)['ended_at'] is not None
     exported=root/'result.srt';export_session(w.history,sid,exported)
     assert '00:00:01,250 --> 00:00:02,800' in exported.read_text('utf-8-sig')
     assert len(w.history.rows(sid))==1 and not w.capturing
+    # A file that has not started yet must stay editable, and the change must reach the worker.
+    waiting=w.file_queue.jobs[1]
+    assert d.items[waiting['id']][2].isEnabled() and d.items[waiting['id']][3][1].isEnabled() and d.items[waiting['id']][3][2].isEnabled()
+    d.items[waiting['id']][3][2].setChecked(True)
+    assert waiting['options']['highpass'] is True
     w.file_queue.pause(False);settle();assert w.file_queue.active
     assert not w.worker.file_cancel.is_set()
     command,args=w.worker.commands.get_nowait()
     assert command=='file' and args['options']['asr_model']=='mega-asr' and args['options']['source_language']=='Japanese'
+    assert args['options']['highpass'] is True
     w.file_queue.pause(True)
     w.on_event('file_event',{'id':w.file_queue.active,'kind':'done','value':{'status':'completed'}})
     w.toggle();command,args=w.worker.commands.get_nowait()
@@ -216,6 +262,9 @@ try:
         'file_model_preferences_persist':True,'queued_models_unchanged':True,'legacy_jobs_preserved':True,
         'live_capture_uses_live_model_after_file_transcription':True,'translation_uses_file_source_language':True,
         'per_file_translation_preference':True,'main_translation_controls_persist':True,
+        'per_file_model_and_preprocessing':True,'running_job_options_locked':True,
+        'queued_job_options_editable':True,'drift_reported_until_retry':True,
+        'settled_sessions_render_everything':True,'reading_mode_hides_live_chrome':True,'sidebar_collapsible':True,
         'target_switch_discards_stale_replies':True,'disable_discards_inflight_reply':True,
         'completed_session_not_automatically_retranslated':True}))
 finally:

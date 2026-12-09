@@ -76,7 +76,7 @@ assert id(w.history_rows[ids[0]][1])==reuse[ids[0]] and '2 段' in w.history_row
 # Operate on the menu's target, independently of the record displayed on the right.
 QInputDialog.getText=lambda *a,**kw:('Renamed target',True)
 w.open_history_menu(ids[2],w.history_rows[ids[2]][1].menu_button)
-assert [a.text() for a in w.history_menu.actions()]==['重命名','删除']
+assert [a.text() for a in w.history_menu.actions()]==['重命名','核对疑似译文','删除']
 w.history_menu.close();w.history_rename.trigger();settle()
 assert w.history.session(ids[2])['title']=='Renamed target' and w.view_session==ids[1]
 QMessageBox.question=lambda *a,**kw:QMessageBox.StandardButton.Cancel
@@ -113,8 +113,8 @@ header_heights={}
 for width,height,name in ((1220,830,'workspace'),(860,620,'workspace-small')):
     w.resize(width,height);settle();assert w.width()==width,(width,w.width())
     header_heights[str(width)]=w.header.height()
-    assert w.header.narrow==(width==860)
-    assert w.header.height()<(175 if width==860 else 125)
+    assert w.header.layout_mode==('compact' if width==1220 else 'stacked'),w.header.layout_mode
+    assert w.header.height()<0.35*height,w.header.height()
     assert w.footer.height()<=24
     for widget in (w.settings_button,w.source_summary,w.start,w.desktop_button):
         pos=widget.mapTo(w,QPoint());assert pos.x()>=0 and pos.x()+widget.width()<=w.width()

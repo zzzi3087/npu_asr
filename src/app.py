@@ -137,6 +137,7 @@ class Window(QMainWindow):
         sidebar.setObjectName('sidebar')
         sidebar.setMinimumWidth(220)
         sidebar.setMaximumWidth(360)
+        self.sidebar_frame=sidebar
         side=QVBoxLayout(sidebar)
         self.sidebar_layout=side
         side.setContentsMargins(18,12,18,8)
@@ -148,9 +149,15 @@ class Window(QMainWindow):
         self.files_button.setToolTip('添加本地音频、查看预处理和 NPU 转录进度')
         self.files_button.clicked.connect(self.open_files)
         side.addWidget(self.files_button)
+        label_row=QHBoxLayout();label_row.setContentsMargins(0,0,0,0);label_row.setSpacing(6)
         label=QLabel('历史记录')
         label.setObjectName('eyebrow')
-        side.addWidget(label)
+        self.sidebar_collapse=QPushButton('◀  收起')
+        self.sidebar_collapse.setObjectName('quietButton')
+        self.sidebar_collapse.setToolTip('隐藏左侧历史列表，把宽度留给字幕 · Ctrl+B')
+        self.sidebar_collapse.clicked.connect(lambda:self.set_sidebar_visible(False))
+        label_row.addWidget(label);label_row.addStretch(1);label_row.addWidget(self.sidebar_collapse)
+        side.addLayout(label_row)
         self.search=QLineEdit()
         self.search.setPlaceholderText('搜索标题、中英文…')
         self.search.setClearButtonEnabled(True)
@@ -269,6 +276,12 @@ class Window(QMainWindow):
         self.start.clicked.connect(self.toggle)
         top.addWidget(self.start)
         self.header=WorkspaceHeader(title_group,controls_widget,status_widget,selection=self.asr_selection)
+        self.sidebar_restore=QPushButton('▶  显示历史列表')
+        self.sidebar_restore.setObjectName('quietButton')
+        self.sidebar_restore.setToolTip('显示左侧历史列表 · Ctrl+B')
+        self.sidebar_restore.clicked.connect(lambda:self.set_sidebar_visible(True))
+        self.sidebar_restore.hide()
+        main.addWidget(self.sidebar_restore,0,Qt.AlignmentFlag.AlignLeft)
         main.addWidget(self.header)
         self.meter=QProgressBar()
         self.meter.setRange(0,100)
@@ -306,12 +319,15 @@ class Window(QMainWindow):
         self.browser=CaptionView()
         self.browser.setOpenExternalLinks(False)
         self.browser.followChanged.connect(self.on_caption_follow_changed)
+        self.browser.verticalScrollBar().valueChanged.connect(self.on_caption_scrolled)
+        self._loading_older=False
         main.addWidget(self.browser,1)
         bottom=QWidget()
         bottom_layout=QVBoxLayout(bottom)
         bottom_layout.setContentsMargins(0,0,0,0);bottom_layout.setSpacing(4)
         preview=QFrame()
         preview.setObjectName('preview')
+        self.preview_frame=preview
         preview_layout=QVBoxLayout(preview)
         self.preview_layout=preview_layout
         preview_layout.setContentsMargins(12,6,12,6)
@@ -350,6 +366,7 @@ class Window(QMainWindow):
         split.setStretchFactor(0,0)
         split.setStretchFactor(1,1)
         split.setSizes([255,965])
+        QShortcut(QKeySequence('Ctrl+B'),self,self.toggle_sidebar)
         QShortcut(QKeySequence('Ctrl+E'),self,self.export_current)
         QShortcut(QKeySequence('Ctrl+F'),self,self.open_search)
         QShortcut(QKeySequence('Ctrl+,'),self,self.open_settings)
@@ -719,13 +736,52 @@ class Window(QMainWindow):
         self.session_limit+=100
         self.refresh_sessions()
 
+    def set_sidebar_visible(self,visible):
+        self.sidebar_frame.setVisible(bool(visible));self.sidebar_restore.setVisible(not visible)
+
+    def toggle_sidebar(self):
+        self.set_sidebar_visible(not self.sidebar_frame.isVisible())
+
+    def reading_mode(self):
+        """Live-capture chrome is hidden while a finished session is being read."""
+        return bool(self.view_session) and self.session_settled(self.view_session) \
+            and not self.capturing and not self.file_queue.active
+
+    def apply_reading_mode(self):
+        reading=self.reading_mode()
+        if getattr(self,'_reading_mode',None)==reading:return
+        self._reading_mode=reading
+        for widget in (self.asr_selection,self.source_summary,self.desktop_button,self.preview_frame,self.meter):
+            widget.setVisible(not reading)
+        self.header.layout_mode=None;self.header.adapt()
+
+    def session_settled(self,sid):
+        """True when neither new captions nor pending translations can still arrive."""
+        if not sid:return False
+        session=self.history.session(sid)
+        if not session or not session.get('ended_at'):return False
+        if self.capturing and sid==self.current_session:return False
+        if self.file_queue:
+            job=self.file_queue.job_for_session(sid)
+            if job and job['id']==self.file_queue.active:return False
+        return not self.history.queued(sid,1)
+
+    def on_caption_scrolled(self,value):
+        """Prepend older rows while a paused reader approaches the top."""
+        if self.closing or self._loading_older or self.browser.following or not self.more_rows.isVisible():return
+        bar=self.browser.verticalScrollBar()
+        if value-bar.minimum()>max(400,int(self.browser.viewport().height()*1.5)):return
+        self._loading_older=True
+        try:self.load_more_rows()
+        finally:self._loading_older=False
+
     def load_more_rows(self):
         sid=self.view_session
         if sid and not self.browser.following:
             visible=self.browser.visible_rows()
             seqs=[row.get('seq') for row in visible if row.get('seq') is not None]
             if seqs:
-                older=self.history.rows_before(sid,min(seqs),100)
+                older=self.history.rows_before(sid,min(seqs),300)
                 if older:
                     self.browser.request_rebase()
                     self.browser.set_captions(older+visible,self.colors,dict(self.settings,**self.appearance),
@@ -736,7 +792,7 @@ class Window(QMainWindow):
                     return
             self.more_rows.hide()
             return
-        self.row_limit+=100
+        self.row_limit+=300
         self.browser.request_rebase()
         self.render()
 
@@ -1630,6 +1686,7 @@ class Window(QMainWindow):
     def render_now(self,force=False):
         self.render_pending=False
         if self.closing:return
+        self.apply_reading_mode()
         self.refresh_desktop()
         if self._in_tray or self.isMinimized() or (self.dialog and self.dialog.isVisible() and not force):
             self.workbench_dirty=True
@@ -1674,7 +1731,7 @@ class Window(QMainWindow):
             if not target or target['session_id']!=sid:
                 self.notify('目标字幕已被删除，无法定位')
             else:
-                rows=self.history.rows_around(sid,target['seq'],60,60)
+                rows=self.history.rows(sid) if self.session_settled(sid) else self.history.rows_around(sid,target['seq'],60,60)
                 rows=self.drafts.rows(sid,rows)
                 self.refresh_translation_warning(rows)
                 seqs=[row.get('seq') for row in rows if row.get('seq') is not None]
@@ -1689,7 +1746,7 @@ class Window(QMainWindow):
         reset=sid!=self._caption_session
         rebase=self.browser.consume_rebase()
         if reset or self.browser.following or rebase:
-            tail_rows=self.history.rows(sid,self.row_limit)
+            tail_rows=self.history.rows(sid,None if self.session_settled(sid) else self.row_limit)
             self.refresh_translation_warning(tail_rows)
             self.more_rows.setVisible(count>len(tail_rows))
             rows=self.drafts.rows(sid,tail_rows)

@@ -30,7 +30,7 @@ assert validate_configuration(legacy)['audio_source']['device']=='Fixture · WAS
 save_settings(s)
 w=Window(start_workers=False);w.show();settle()
 assert w.windowTitle()=='实时字幕' and isinstance(w.desktop_button,SwitchButton)
-assert not w.findChildren(QComboBox),'Devices belong in settings; the top source switch uses a small menu'
+assert set(w.findChildren(QComboBox))=={w.live_model,w.live_language,w.translation_target},'Devices belong in settings; the top source switch uses a small menu'
 assert w.source_summary.menu() is w.source_menu
 assert w.settings_button.menu() is None
 assert not hasattr(w.desktop_button,'menu')
