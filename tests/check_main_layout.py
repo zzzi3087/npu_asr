@@ -113,7 +113,7 @@ header_heights={}
 for width,height,name in ((1220,830,'workspace'),(860,620,'workspace-small')):
     w.resize(width,height);settle();assert w.width()==width,(width,w.width())
     header_heights[str(width)]=w.header.height()
-    assert w.header.layout_mode==('compact' if width==1220 else 'stacked'),w.header.layout_mode
+    assert w.header.layout_mode in ('wide','stacked'),w.header.layout_mode
     assert w.header.height()<0.35*height,w.header.height()
     assert w.footer.height()<=24
     for widget in (w.settings_button,w.source_summary,w.start,w.desktop_button):

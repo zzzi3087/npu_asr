@@ -946,5 +946,8 @@
  "暖岩": "Warmer Fels",
  "旧版切分（更碎，备份）": "Alte Segmentierung (mehr Fragmente, Sicherung)",
  "恢复优化前的切分行为：句中停顿和尚未确认的句号会更早提交，强制提交等待回到 4 秒，字幕更碎。": "Stellt die Segmentierung vor der Optimierung wieder her: Pausen mitten im Satz und unbestätigte Satzenden werden früher übernommen, die Wartezeit der Zwangsübergabe liegt wieder bei 4 Sekunden und die Untertitel werden fragmentierter.",
- "默认 6 秒。计时从检测到说话开始；仅正式提交会重置计时。需已有可提交文本才会触发；持续 ASR 推理可能延后实际提交。范围 0.5–60 秒。": "Standard 6 Sekunden. Die Zeitmessung beginnt mit der Spracherkennung; nur eine übernommene Untertitelzeile setzt sie zurück. Ausgelöst wird nur, wenn bereits Text zum Übernehmen vorliegt; eine laufende ASR-Inferenz kann die tatsächliche Übernahme verzögern. Bereich 0,5–60 Sekunden."
+ "默认 6 秒。计时从检测到说话开始；仅正式提交会重置计时。需已有可提交文本才会触发；持续 ASR 推理可能延后实际提交。范围 0.5–60 秒。": "Standard 6 Sekunden. Die Zeitmessung beginnt mit der Spracherkennung; nur eine übernommene Untertitelzeile setzt sie zurück. Ausgelöst wird nur, wenn bereits Text zum Übernehmen vorliegt; eine laufende ASR-Inferenz kann die tatsächliche Übernahme verzögern. Bereich 0,5–60 Sekunden.",
+ "折叠": "Einklappen",
+ "展开": "Ausklappen",
+ "折叠或展开顶部控制栏": "Obere Steuerleiste ein- oder ausklappen"
 }

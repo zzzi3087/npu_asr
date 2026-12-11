@@ -1,46 +1,45 @@
-"""Event-driven header reflow for title, live ASR selection and actions."""
+"""Event-driven header reflow for the single toolbar row."""
 from PySide6.QtCore import QEvent,Qt
 from PySide6.QtWidgets import QWidget,QGridLayout,QSizePolicy
 
 
 class WorkspaceHeader(QWidget):
-    def __init__(self,title,controls,status,parent=None,selection=None):
+    def __init__(self,title,controls,status,parent=None,selection=None,translation=None):
         super().__init__(parent)
         self.setObjectName('workspaceHeader')
         self.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
-        self.title_group=title;self.controls=controls;self.status=status;self.selection=selection
+        self.title_group=title;self.controls=controls;self.status=status
+        self.selection=selection;self.translation=translation
         self.narrow=None;self.layout_mode=None
         self.grid=QGridLayout(self);self.grid.setContentsMargins(0,0,0,0)
-        self.grid.setHorizontalSpacing(10);self.grid.setVerticalSpacing(6)
-        self.grid.setColumnStretch(0,1)
+        self.grid.setHorizontalSpacing(10);self.grid.setVerticalSpacing(4)
         self.adapt()
 
+    def parts(self):
+        return [widget for widget in (self.title_group,self.selection,self.translation,self.status,self.controls)
+            if widget is not None]
+
+    def required_width(self):
+        parts=self.parts()
+        return sum(widget.sizeHint().width() for widget in parts)+10*(len(parts)-1)
+
     def adapt(self):
-        actions_width=self.controls.sizeHint().width()
-        title_width=max(180,self.title_group.minimumSizeHint().width())
-        selection_width=self.selection.sizeHint().width()+10 if self.selection else 0
-        mode='wide' if self.width()>=title_width+actions_width+selection_width+10 else (
-            'compact' if self.width()>=title_width+actions_width+10 else 'stacked')
+        mode='wide' if self.width()>=self.required_width() else 'stacked'
         if self.layout_mode==mode:return
         self.layout_mode=mode;self.narrow=mode!='wide'
-        for widget in (self.title_group,self.controls,self.status,self.selection):
-            if widget is not None:self.grid.removeWidget(widget)
+        for widget in self.parts():self.grid.removeWidget(widget)
+        for column in range(self.grid.columnCount()):self.grid.setColumnStretch(column,0)
+        self.grid.addWidget(self.title_group,0,0,Qt.AlignmentFlag.AlignVCenter)
+        self.grid.addWidget(self.selection,0,1,Qt.AlignmentFlag.AlignVCenter)
+        self.grid.addWidget(self.translation,0,2,Qt.AlignmentFlag.AlignVCenter)
+        self.grid.setColumnStretch(3,1)
         if mode=='wide':
-            self.grid.addWidget(self.title_group,0,0)
-            if self.selection:self.grid.addWidget(self.selection,0,1,Qt.AlignmentFlag.AlignVCenter)
-            self.grid.addWidget(self.controls,0,2,Qt.AlignmentFlag.AlignVCenter)
-            status_row=1
+            self.grid.addWidget(self.status,0,4,Qt.AlignmentFlag.AlignVCenter)
+            self.grid.addWidget(self.controls,0,5,Qt.AlignmentFlag.AlignVCenter)
         else:
-            self.grid.addWidget(self.title_group,0,0,1,3 if mode=='stacked' else 1)
-            next_row=1
-            if mode=='compact':self.grid.addWidget(self.controls,0,1,1,2)
-            if self.selection:
-                self.grid.addWidget(self.selection,next_row,0,1,3,Qt.AlignmentFlag.AlignLeft)
-                next_row+=1
-            if mode=='stacked':
-                self.grid.addWidget(self.controls,next_row,0,1,3);next_row+=1
-            status_row=next_row
-        self.grid.addWidget(self.status,status_row,0,1,3)
+            # Narrow windows keep the selectors on top and move the actions below.
+            self.grid.addWidget(self.status,1,0,1,3,Qt.AlignmentFlag.AlignVCenter)
+            self.grid.addWidget(self.controls,1,4,Qt.AlignmentFlag.AlignVCenter)
 
     def resizeEvent(self,event):
         super().resizeEvent(event);self.adapt()

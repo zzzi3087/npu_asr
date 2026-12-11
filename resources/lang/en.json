@@ -946,5 +946,8 @@
  "暖岩": "Warm Rock",
  "旧版切分（更碎，备份）": "Legacy segmentation (more fragments, backup)",
  "恢复优化前的切分行为：句中停顿和尚未确认的句号会更早提交，强制提交等待回到 4 秒，字幕更碎。": "Restore the pre-optimisation segmentation: mid-sentence pauses and unconfirmed periods are committed earlier, the forced-delivery wait returns to 4 seconds and captions become more fragmented.",
- "默认 6 秒。计时从检测到说话开始；仅正式提交会重置计时。需已有可提交文本才会触发；持续 ASR 推理可能延后实际提交。范围 0.5–60 秒。": "Default 6 seconds. The timer starts when speech is detected; only a committed caption resets it. It can trigger only when committable text exists; ongoing ASR inference may delay the actual commit. Range 0.5–60 seconds."
+ "默认 6 秒。计时从检测到说话开始；仅正式提交会重置计时。需已有可提交文本才会触发；持续 ASR 推理可能延后实际提交。范围 0.5–60 秒。": "Default 6 seconds. The timer starts when speech is detected; only a committed caption resets it. It can trigger only when committable text exists; ongoing ASR inference may delay the actual commit. Range 0.5–60 seconds.",
+ "折叠": "Collapse",
+ "展开": "Expand",
+ "折叠或展开顶部控制栏": "Collapse or expand the top control bar"
 }

@@ -946,5 +946,8 @@
  "暖岩": "Roche chaude",
  "旧版切分（更碎，备份）": "Segmentation héritée (plus fragmentée, sauvegarde)",
  "恢复优化前的切分行为：句中停顿和尚未确认的句号会更早提交，强制提交等待回到 4 秒，字幕更碎。": "Rétablit la segmentation d'avant l'optimisation : les pauses en milieu de phrase et les points non confirmés sont validés plus tôt, l'attente de validation forcée revient à 4 secondes et les sous-titres sont plus fragmentés.",
- "默认 6 秒。计时从检测到说话开始；仅正式提交会重置计时。需已有可提交文本才会触发；持续 ASR 推理可能延后实际提交。范围 0.5–60 秒。": "6 secondes par défaut. Le chronomètre démarre à la détection de la voix ; seul un sous-titre validé le réinitialise. Il ne se déclenche que si un texte validable existe ; une inférence ASR en cours peut retarder la validation réelle. Plage 0,5–60 secondes."
+ "默认 6 秒。计时从检测到说话开始；仅正式提交会重置计时。需已有可提交文本才会触发；持续 ASR 推理可能延后实际提交。范围 0.5–60 秒。": "6 secondes par défaut. Le chronomètre démarre à la détection de la voix ; seul un sous-titre validé le réinitialise. Il ne se déclenche que si un texte validable existe ; une inférence ASR en cours peut retarder la validation réelle. Plage 0,5–60 secondes.",
+ "折叠": "Réduire",
+ "展开": "Développer",
+ "折叠或展开顶部控制栏": "Réduire ou développer la barre de commandes supérieure"
 }
