@@ -1,4 +1,5 @@
 """Silero VAD, continuous resampling, and time-constrained window alignment."""
+from i18n import tr
 import re
 import time
 from collections import deque
@@ -184,7 +185,7 @@ class Timeline:
 
 
 class Recognizer:
-    def __init__(self, engine, emit, quiet=True, interval=1.5, segmentation='balanced',agc=None,gain_provider=None,progressive=False,progressive_limit=2,progressive_interval=1.,confirmation_wait=6.,final_delivery_wait=4.,final_delivery_words=35,final_delivery_enabled=True,final_delivery_clock=None,file_mode=False):
+    def __init__(self, engine, emit, quiet=True, interval=1.5, segmentation='balanced',agc=None,gain_provider=None,progressive=False,progressive_limit=2,progressive_interval=1.,confirmation_wait=6.,final_delivery_wait=4.,final_delivery_words=35,final_delivery_enabled=True,final_delivery_clock=None,file_mode=False,legacy_segmentation=False):
         self.engine = engine
         self.file_mode = file_mode
         from progressive_captions import StablePrefix
@@ -222,7 +223,7 @@ class Recognizer:
         self.confirmation_wait=normalize_confirmation_wait(confirmation_wait)
         self.timeline = Timeline(self.confirmation_wait)
         self.segmenter = SentenceAssembler(segmentation,language=getattr(engine,'language','English'),max_wait=self.confirmation_wait,
-            soft_chunks=not progressive)
+            soft_chunks=not progressive,legacy=legacy_segmentation)
         self.delivery=FinalDeliveryGate(final_delivery_wait,final_delivery_words,final_delivery_enabled,final_delivery_clock)
         # Latest unstable tail from Timeline.update; it is pending recognized
         # speech but has not reached SentenceAssembler yet.
@@ -326,7 +327,7 @@ class Recognizer:
 
     def append(self, block):
         if self.size + len(block) > len(self.storage):
-            raise RuntimeError('录音积压超过缓冲容量，停止以避免静默丢音。')
+            raise RuntimeError(tr('录音积压超过缓冲容量，停止以避免静默丢音。'))
         self.storage[self.size:self.size+len(block)] = block
         self.size += len(block)
 
@@ -411,7 +412,7 @@ class Recognizer:
             # Refuse to silently lose speech if inference cannot keep pace.
             safe = self.timeline.confirmed[-1][1] if self.timeline.confirmed else -1
             if (self.base+excess)/16000 > safe - .25:
-                raise RuntimeError('识别积压超过窗口，已停止以避免静默丢音；请降低预览频率或检查设备。')
+                raise RuntimeError(tr('识别积压超过窗口，已停止以避免静默丢音；请降低预览频率或检查设备。'))
             self.storage[:self.size-excess] = self.storage[excess:self.size]
             self.size -= excess
             self.base += excess

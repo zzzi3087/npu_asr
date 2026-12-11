@@ -1,4 +1,5 @@
 """Optional bounded C++ audio kernels; no models, threads or filesystem writes."""
+from i18n import tr
 import ctypes as c
 import os
 import numpy as np
@@ -40,7 +41,7 @@ class NativeGain:
     def process(self,block,speech):
         output=np.empty_like(block)
         if not LIBRARY.lc_gain_process(c.byref(self.state),block.ctypes.data,output.ctypes.data,block.size,speech):
-            raise RuntimeError('原生音频处理参数无效')
+            raise RuntimeError(tr('原生音频处理参数无效'))
         return output
 
 

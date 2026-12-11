@@ -1,42 +1,43 @@
 """Shared application palette, including rich-text subtitles and Qt controls."""
+from i18n import tr
 import re
 from PySide6.QtGui import QColor,QPalette
 from typography import normalize_typography,make_font
 
 # All visible application colors resolve through these user-editable roles.
 COLOR_ROLES = [
-    ('背景','window_bg','主窗口背景','#111824'),
-    ('背景','sidebar_bg','侧栏背景','#0b121c'),
-    ('背景','panel_bg','工具栏与面板背景','#162131'),
-    ('背景','subtitle_bg','字幕区域背景','#111824'),
-    ('背景','preview_bg','实时预览背景','#162131'),
-    ('背景','input_bg','输入框与下拉框背景','#111c2a'),
-    ('背景','menu_bg','菜单背景','#182537'),
-    ('文字','text','全局普通文字','#dce5f0'),
-    ('文字','heading','标题与品牌文字','#f3f7fc'),
-    ('文字','muted','辅助说明文字','#8495ad'),
-    ('文字','disabled_text','禁用状态文字','#596c85'),
-    ('字幕','english','原文字幕文字','#eff5fc'),
-    ('字幕','chinese','译文字幕文字','#85ddc4'),
-    ('字幕','preview_text','实时预览文字','#9cafc7'),
-    ('字幕','subtitle_meta','字幕时间与标记文字','#627c99'),
-    ('字幕','warning','边界待核与警告文字','#d2ad76'),
-    ('强调与状态','accent','强调色、焦点与音量条','#78ddc5'),
-    ('强调与状态','accent_hover','强调按钮悬停背景','#a3efdd'),
-    ('强调与状态','accent_text','强调按钮文字','#092c25'),
-    ('强调与状态','accent_bg','NPU 状态底色','#12332f'),
-    ('强调与状态','success','就绪与操作提示文字','#67d6bd'),
-    ('控件','button_bg','普通按钮背景','#1a2535'),
-    ('控件','hover_bg','按钮与列表悬停背景','#25354a'),
-    ('控件','disabled_bg','禁用控件背景','#172030'),
-    ('控件','selected_bg','选中项与文字选区背景','#1c303b'),
-    ('控件','selected_text','选中项与文字选区文字','#e7fcf5'),
-    ('控件','border','边框与分隔线','#29394e'),
-    ('控件','border_hover','悬停边框','#46627f'),
-    ('控件','scrollbar','滚动条','#34475d'),
-    ('控件','track','音量条底色','#233247'),
-    ('提示','tooltip_bg','工具提示背景','#182537'),
-    ('提示','tooltip_text','工具提示文字','#dce5f0'),
+    (tr('背景'),'window_bg',tr('主窗口背景'),'#111824'),
+    (tr('背景'),'sidebar_bg',tr('侧栏背景'),'#0b121c'),
+    (tr('背景'),'panel_bg',tr('工具栏与面板背景'),'#162131'),
+    (tr('背景'),'subtitle_bg',tr('字幕区域背景'),'#111824'),
+    (tr('背景'),'preview_bg',tr('实时预览背景'),'#162131'),
+    (tr('背景'),'input_bg',tr('输入框与下拉框背景'),'#111c2a'),
+    (tr('背景'),'menu_bg',tr('菜单背景'),'#182537'),
+    (tr('文字'),'text',tr('全局普通文字'),'#dce5f0'),
+    (tr('文字'),'heading',tr('标题与品牌文字'),'#f3f7fc'),
+    (tr('文字'),'muted',tr('辅助说明文字'),'#8495ad'),
+    (tr('文字'),'disabled_text',tr('禁用状态文字'),'#596c85'),
+    (tr('字幕'),'english',tr('原文字幕文字'),'#eff5fc'),
+    (tr('字幕'),'chinese',tr('译文字幕文字'),'#85ddc4'),
+    (tr('字幕'),'preview_text',tr('实时预览文字'),'#9cafc7'),
+    (tr('字幕'),'subtitle_meta',tr('字幕时间与标记文字'),'#627c99'),
+    (tr('字幕'),'warning',tr('边界待核与警告文字'),'#d2ad76'),
+    (tr('强调与状态'),'accent',tr('强调色、焦点与音量条'),'#78ddc5'),
+    (tr('强调与状态'),'accent_hover',tr('强调按钮悬停背景'),'#a3efdd'),
+    (tr('强调与状态'),'accent_text',tr('强调按钮文字'),'#092c25'),
+    (tr('强调与状态'),'accent_bg',tr('NPU 状态底色'),'#12332f'),
+    (tr('强调与状态'),'success',tr('就绪与操作提示文字'),'#67d6bd'),
+    (tr('控件'),'button_bg',tr('普通按钮背景'),'#1a2535'),
+    (tr('控件'),'hover_bg',tr('按钮与列表悬停背景'),'#25354a'),
+    (tr('控件'),'disabled_bg',tr('禁用控件背景'),'#172030'),
+    (tr('控件'),'selected_bg',tr('选中项与文字选区背景'),'#1c303b'),
+    (tr('控件'),'selected_text',tr('选中项与文字选区文字'),'#e7fcf5'),
+    (tr('控件'),'border',tr('边框与分隔线'),'#29394e'),
+    (tr('控件'),'border_hover',tr('悬停边框'),'#46627f'),
+    (tr('控件'),'scrollbar',tr('滚动条'),'#34475d'),
+    (tr('控件'),'track',tr('音量条底色'),'#233247'),
+    (tr('提示'),'tooltip_bg',tr('工具提示背景'),'#182537'),
+    (tr('提示'),'tooltip_text',tr('工具提示文字'),'#dce5f0'),
 ]
 # Four complete palettes, in light/dark pairs. Keep color semantics consistent:
 # neutral reading surfaces, restrained translated text, and a distinct action color.
@@ -78,8 +79,8 @@ PALETTE_VALUES={
 PRESET_NAMES=('雾白','墨夜','米纸','暖岩')
 PRESETS={name:{key:values[index] for key,values in PALETTE_VALUES.items()}
     for index,name in enumerate(PRESET_NAMES)}
-THEME_FAMILIES={'neutral':('中性灰蓝','雾白','墨夜'),'warm':('柔和暖色','米纸','暖岩')}
-PRESET_DESCRIPTIONS=('浅灰 · 雾蓝','石墨 · 灰蓝','米白 · 棕褐','暖灰 · 琥珀')
+THEME_FAMILIES={'neutral':(tr('中性灰蓝'),'雾白','墨夜'),'warm':(tr('柔和暖色'),'米纸','暖岩')}
+PRESET_DESCRIPTIONS=(tr('浅灰 · 雾蓝'),tr('石墨 · 灰蓝'),tr('米白 · 棕褐'),tr('暖灰 · 琥珀'))
 DEFAULT_COLORS=PRESETS['雾白']
 COLOR_ROLES=[(group,key,label,DEFAULT_COLORS[key]) for group,key,label,_ in COLOR_ROLES]
 
@@ -87,14 +88,14 @@ COLOR_ROLES=[(group,key,label,DEFAULT_COLORS[key]) for group,key,label,_ in COLO
 def normalize_theme(value=None,strict=False):
     if value is None:return {'follow_system':False,'family':'neutral'}
     if not isinstance(value,dict):
-        if strict:raise ValueError('配色模式必须是对象')
+        if strict:raise ValueError(tr('配色模式必须是对象'))
         value={}
     follow=value.get('follow_system',False);family=value.get('family','neutral')
     if type(follow) is not bool:
-        if strict:raise ValueError('跟随系统须为布尔值')
+        if strict:raise ValueError(tr('跟随系统须为布尔值'))
         follow=False
     if not isinstance(family,str) or family not in THEME_FAMILIES:
-        if strict:raise ValueError('不支持的配色组')
+        if strict:raise ValueError(tr('不支持的配色组'))
         family='neutral'
     return {'follow_system':follow,'family':family}
 

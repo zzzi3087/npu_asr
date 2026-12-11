@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory() as directory:
 
     original = default_settings()
     assert original['final_delivery_enabled'] is True
-    assert original['final_delivery_wait'] == 4.
+    assert original['final_delivery_wait'] == 6.
     assert original['final_delivery_words'] == 35
 
     # Safe load: malformed or out-of-range persisted values fall back to defaults.
@@ -32,10 +32,10 @@ with tempfile.TemporaryDirectory() as directory:
         'final_delivery_words': True}), 'utf-8')
     loaded = load_settings(directory)
     assert loaded['final_delivery_enabled'] is True
-    assert loaded['final_delivery_wait'] == 4.
+    assert loaded['final_delivery_wait'] == 6.
     assert loaded['final_delivery_words'] == 35
 
-    cases = [(dict(final_delivery_wait=v), 'final_delivery_wait', 4.)
+    cases = [(dict(final_delivery_wait=v), 'final_delivery_wait', 6.)
              for v in (True, 0.49, 60.01, float('inf'), '4')]
     cases += [(dict(final_delivery_words=v), 'final_delivery_words', 35)
               for v in (True, 0, 501, 35.0, '35')]
@@ -45,6 +45,9 @@ with tempfile.TemporaryDirectory() as directory:
     for value in (0.5, 60):
         settings_path.write_text(json.dumps(dict(original, final_delivery_wait=value)), 'utf-8')
         assert load_settings(directory)['final_delivery_wait'] == float(value)
+    # A stored 4 s default from an earlier build adopts the relaxed 6 s gate.
+    settings_path.write_text(json.dumps(dict(original, final_delivery_wait=4.)), 'utf-8')
+    assert load_settings(directory)['final_delivery_wait'] == 6.
     for value in (1, 500):
         settings_path.write_text(json.dumps(dict(original, final_delivery_words=value)), 'utf-8')
         assert load_settings(directory)['final_delivery_words'] == value
@@ -55,7 +58,7 @@ with tempfile.TemporaryDirectory() as directory:
     save_settings(bad, directory)
     saved = json.loads(settings_path.read_text('utf-8'))
     assert saved['final_delivery_enabled'] is True
-    assert saved['final_delivery_wait'] == 4.
+    assert saved['final_delivery_wait'] == 6.
     assert saved['final_delivery_words'] == 35
     good = copy.deepcopy(original)
     good.update(final_delivery_enabled=False, final_delivery_wait=.5, final_delivery_words=500)

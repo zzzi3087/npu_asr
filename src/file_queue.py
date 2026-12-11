@@ -1,4 +1,5 @@
 """Event-driven, persistent serial file queue. No credentials or audio copies."""
+from i18n import tr
 import json
 from pathlib import Path
 import uuid
@@ -13,13 +14,13 @@ def file_asr_options(value=None,strict=False):
     value=value if isinstance(value,dict) else {}
     model=value.get('asr_model','parakeet');language=value.get('source_language','auto')
     if model not in {ident for _,ident in FILE_MODELS}:
-        if strict:raise ValueError('请选择支持的本地文件转录模型')
+        if strict:raise ValueError(tr('请选择支持的本地文件转录模型'))
         model='parakeet'
     if language not in {ident for ident,_,_ in LANGUAGES}:
-        if strict:raise ValueError('请选择支持的本地文件转录语言')
+        if strict:raise ValueError(tr('请选择支持的本地文件转录语言'))
         language='auto'
     if not supported_language(model,language):
-        if strict:raise ValueError('所选文件转录模型不支持此语言，请选择其他模型或自动识别')
+        if strict:raise ValueError(tr('所选文件转录模型不支持此语言，请选择其他模型或自动识别'))
         language='auto'
     return {'asr_model':model,'source_language':language}
 
@@ -27,8 +28,8 @@ ACTIVE={'loading','analyzing','preparing','transcribing'}
 FINISHED={'completed','failed','cancelled','interrupted'}
 OPTION_KEYS=('asr_model','source_language','normalize','highpass')
 OPTION_DEFAULTS={'asr_model':'parakeet','source_language':'auto','normalize':True,'highpass':False}
-LABELS={'queued':'等待中','loading':'准备 NPU','analyzing':'检查响度','preparing':'预处理',
-    'transcribing':'NPU 转录','completed':'转录完成','failed':'失败','cancelled':'已取消','interrupted':'上次中断'}
+LABELS={'queued':tr('等待中'),'loading':tr('准备 NPU'),'analyzing':tr('检查响度'),'preparing':tr('预处理'),
+    'transcribing':tr('NPU 转录'),'completed':tr('转录完成'),'failed':tr('失败'),'cancelled':tr('已取消'),'interrupted':tr('上次中断')}
 
 
 def option_snapshot(options):
@@ -52,7 +53,7 @@ class FileQueue(QObject):
                 self.asr_options=file_asr_options(data.get('asr_options'))
                 for raw in data.get('jobs',[])[:1000]:
                     if not isinstance(raw,dict) or not raw.get('id') or not raw.get('path'):continue
-                    if raw.get('status') in ACTIVE:raw['status']='interrupted';raw['error']='上次退出时未完成，可重试；已生成的字幕保留在历史中'
+                    if raw.get('status') in ACTIVE:raw['status']='interrupted';raw['error']=tr('上次退出时未完成，可重试；已生成的字幕保留在历史中')
                     if raw.get('status') not in LABELS:continue
                     self.jobs.append(raw)
                 self.preprocessing.update({k:bool(data.get('preprocessing',{}).get(k,v)) for k,v in self.preprocessing.items()})
@@ -66,7 +67,7 @@ class FileQueue(QObject):
             temp=self.path.with_suffix('.tmp')
             temp.write_text(json.dumps({'version':2,'asr_options':self.asr_options,'preprocessing':self.preprocessing,'jobs':self.jobs},ensure_ascii=False,allow_nan=False),encoding='utf-8')
             temp.replace(self.path)
-        except OSError:self.error.emit('文件队列未能保存，请检查本机磁盘空间；本次运行仍可继续处理')
+        except OSError:self.error.emit(tr('文件队列未能保存，请检查本机磁盘空间；本次运行仍可继续处理'))
 
     def set_asr_options(self,model,language):
         options=file_asr_options({'asr_model':model,'source_language':language},strict=True)
@@ -81,7 +82,7 @@ class FileQueue(QObject):
             except (OSError,RuntimeError):continue
             if not path.is_file() or str(path) in known:continue
             if len(self.jobs)>=1000:
-                self.error.emit('队列最多保留 1000 项，其余文件未添加；请先清除已结束项');break
+                self.error.emit(tr('队列最多保留 1000 项，其余文件未添加；请先清除已结束项'));break
             # Explicit allowlist: profiles/API keys never enter this manifest.
             names=('feature_backend','domain_bias','quiet','agc','segmentation')
             snapshot=json.loads(json.dumps({k:options[k] for k in names if k in options}))
@@ -159,7 +160,7 @@ class FileQueue(QObject):
             previous=job['status'];job['status']=value['stage']
             if previous!=job['status']:self.save()
         elif kind=='done':
-            job.update(status=value['status'],error=value.get('error',''))
+            job.update(status=value['status'],error=tr(value.get('error','')))
             if job['status']=='completed':job['percent']=100
             self.active=None;self.save();self.schedule()
         self.changed.emit()

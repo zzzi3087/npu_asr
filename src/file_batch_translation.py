@@ -26,9 +26,9 @@ from translation import (TranslationResponseError, TruncatedTranslation, Missing
 # target or side allowance is never reused to exceed another cap. Only source
 # text counts here; approved translations, glossary, system prompt, JSON
 # envelope and model output are separate provider-context overhead.
-PRECEDING_SOURCE_TOKENS = 2000
+PRECEDING_SOURCE_TOKENS = 500
 TARGET_SOURCE_TOKENS = 2000
-FOLLOWING_SOURCE_TOKENS = 1000
+FOLLOWING_SOURCE_TOKENS = 300
 VISIBLE_SOURCE_TOKENS = (PRECEDING_SOURCE_TOKENS + TARGET_SOURCE_TOKENS
                          + FOLLOWING_SOURCE_TOKENS)
 PRIOR_TRANSLATION_TOKENS = 600
@@ -167,7 +167,7 @@ def provider_budgets(profile):
     planning_reserve = int(cap.get('planning_reserve', cap.get('response_reserve', 0)))
     usable = max(1024, int(cap['max_output']) - planning_reserve)
     output_target = max(1, int((usable - 256) / 2.4))
-    # Prompt, prior translations and output are reserved outside the 5000 source tokens.
+    # Prompt, prior translations and output are reserved outside the source window.
     source = min(VISIBLE_SOURCE_TOKENS, max(0, int(cap['context_tokens'])
                  - int(cap['max_output']) - CONTEXT_OVERHEAD_TOKENS))
     target = min(TARGET_SOURCE_TOKENS, output_target, source)

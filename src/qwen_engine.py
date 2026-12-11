@@ -3,6 +3,7 @@
 Split model layout follows Nerdstorm/LiveTranscribe (MIT). Token embeddings
 are an offline packed table. No CPU/GPU neural fallback exists here.
 """
+from i18n import tr
 import os,json,time,re
 from pathlib import Path
 import numpy as np
@@ -42,17 +43,17 @@ class QwenEngine:
     approximate_timestamps=True
     streaming_mode='utterance'
     def __init__(self,status=print,model_id='qwen3-asr-1.7b',language='auto',max_prompt=None,context='',model_dir=None):
-        if model_id not in ('qwen3-asr-1.7b','mega-asr'):raise ValueError('不支持的 Qwen 转录模型')
+        if model_id not in ('qwen3-asr-1.7b','mega-asr'):raise ValueError(tr('不支持的 Qwen 转录模型'))
         folder='mega-asr-1.7b-npu' if model_id=='mega-asr' else 'qwen3-asr-1.7b-npu'
         self.path=Path(model_dir) if model_dir is not None else resolve_model_dir(model_id)
-        if not (self.path/'manifest.json').exists():raise RuntimeError('模型尚未转换或安装：'+folder)
+        if not (self.path/'manifest.json').exists():raise RuntimeError(tr('模型尚未转换或安装：')+folder)
         self.language=language;self.model_id=model_id
         self.tokenizer=load_tokenizer(str(self.path))
         self._context,self.context_tokens=checked_context(self.tokenizer,context)
         max_prompt=max_prompt or (512 if self.context else 256)
-        if self.context and max_prompt<512:raise ValueError('领域上下文需要重新加载较大的 NPU 提示窗口')
+        if self.context and max_prompt<512:raise ValueError(tr('领域上下文需要重新加载较大的 NPU 提示窗口'))
         self.core=ov.Core()
-        if 'NPU' not in self.core.available_devices:raise RuntimeError('未发现 NPU；不允许回退 CPU/GPU')
+        if 'NPU' not in self.core.available_devices:raise RuntimeError(tr('未发现 NPU；不允许回退 CPU/GPU'))
         self.manifest=json.loads((self.path/'manifest.json').read_text())
         self.width=self.manifest['text']['width'];self.audio_width=self.manifest['audio']['width']
         self.devices={};self.models={};self.requests={}
@@ -60,7 +61,7 @@ class QwenEngine:
         self.max_samples=17*16000 if max_prompt==256 else 20*16000
         cache=self.path/f'cache-npu-2026.3-p{max_prompt}';cache.mkdir(exist_ok=True)
         for name in ('audio-conv','audio-encoder','text'):
-            status('加载 '+name+' → NPU（首次编译需等待）')
+            status(tr('加载 ')+name+tr(' → NPU（首次编译需等待）'))
             start=time.perf_counter();model=read_ir(self.core,self.path/(name+'.xml'))
             config={'CACHE_DIR':str(cache/name),'PERFORMANCE_HINT':'LATENCY'}
             if name=='audio-conv':model.reshape({'chunks':[1,128,100]})
@@ -70,13 +71,13 @@ class QwenEngine:
             compiled=self.core.compile_model(model,'NPU',config)
             devices=compiled.get_property('EXECUTION_DEVICES')
             devices=[devices] if isinstance(devices,str) else list(devices)
-            if not devices or any(not d.startswith('NPU') for d in devices):raise RuntimeError('禁止非 NPU 神经网络执行：'+name)
+            if not devices or any(not d.startswith('NPU') for d in devices):raise RuntimeError(tr('禁止非 NPU 神经网络执行：')+name)
             self.devices[name]=devices;self.models[name]=compiled;self.requests[name]=compiled.create_infer_request()
-            status(f'{name} 就绪：{devices}，{time.perf_counter()-start:.1f}s')
+            status(tr('{0} 就绪：{1}，{2:.1f}s').format(name, devices, time.perf_counter()-start))
         table_path=self.path/'embeddings.npy'
         if not table_path.exists():table_path=MODEL_ROOT/'qwen3-asr-1.7b-npu/embeddings.npy'
         self.embeddings=np.load(table_path,mmap_mode='r',allow_pickle=False)
-        if self.embeddings.shape[1]!=self.width:raise RuntimeError('嵌入查表维度不匹配')
+        if self.embeddings.shape[1]!=self.width:raise RuntimeError(tr('嵌入查表维度不匹配'))
         self.frontend=QwenMel()
         self._beam=any('beam_idx' in port.get_names() for port in self.models['text'].inputs)
         self.conv_input=self.requests['audio-conv'].get_tensor('chunks').data
@@ -93,11 +94,11 @@ class QwenEngine:
     @context.setter
     def context(self,value):
         text,count=checked_context(self.tokenizer,value)
-        if text and self.max_prompt<512:raise ValueError('领域上下文需要重新加载 NPU 提示窗口')
+        if text and self.max_prompt<512:raise ValueError(tr('领域上下文需要重新加载 NPU 提示窗口'))
         self._context=text;self.context_tokens=count
 
     def infer(self,audio):
-        if len(audio)>self.max_samples:raise ValueError('音频超过 NPU 窗口限制')
+        if len(audio)>self.max_samples:raise ValueError(tr('音频超过 NPU 窗口限制'))
         start=time.perf_counter();cpu=time.process_time();stages={}
         features=self.frontend(audio);stages['features']=(time.perf_counter()-start)*1000
         conv=self.requests['audio-conv'];encoder=self.requests['audio-encoder']
@@ -118,7 +119,7 @@ class QwenEngine:
         prompt='<|im_start|>system\n'+self.context+'<|im_end|>\n<|im_start|>user\n<|audio_start|>'+'<|audio_pad|>'*len(hidden)+'<|audio_end|><|im_end|>\n<|im_start|>assistant\n'
         if self.language!='auto':prompt+='language '+self.language+'<asr_text>'
         ids=self.tokenizer.encode(prompt).ids
-        if len(ids)>self.max_prompt:raise RuntimeError('音频超过 NPU 提示窗口限制；不回退其他设备')
+        if len(ids)>self.max_prompt:raise RuntimeError(tr('音频超过 NPU 提示窗口限制；不回退其他设备'))
         embeddings=np.asarray(self.embeddings[ids],dtype=np.float32)[None]
         audio_id=self.manifest['text']['audio_token_id']
         positions=[i for i,token in enumerate(ids) if token==audio_id]
@@ -135,7 +136,7 @@ class QwenEngine:
             generated.append(token)
             self.next_embedding[0,0]=self.embeddings[token]
             embeddings=self.next_embedding
-        else:raise RuntimeError('NPU 生成达到长度上限，未完成转录；未启用 CPU/GPU 回退')
+        else:raise RuntimeError(tr('NPU 生成达到长度上限，未完成转录；未启用 CPU/GPU 回退'))
         raw=self.tokenizer.decode(generated,skip_special_tokens=False)
         detected=self.language
         if '<asr_text>' in raw:

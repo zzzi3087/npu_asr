@@ -12,6 +12,8 @@ data=ov_data+collect_data_files('onnxruntime')+collect_data_files('_sounddevice_
 for package in ('openvino','keyring','tokenizers'):data+=copy_metadata(package)
 data+=[(str(root/'resources'/'model-catalog.json'),'.'),(str(root/'resources'/'assets'/'app.ico'),'assets'),
     (str(root/'licenses'/'third-party'),'third-party-licenses'),(str(root/'licenses'/'THIRD_PARTY_NOTICES.md'),'.')]
+data+=[(str(path),'lang') for path in sorted((root/'resources'/'lang').glob('*.json'))
+    if not path.name.startswith('_')]
 media=Path(os.environ.get('LIVE_CAPTIONS_MEDIA_DIR',root/'build'/'media-tools'))
 if not (media/'bin'/'ffmpeg.exe').is_file() or not (media/'bin'/'ffprobe.exe').is_file():
     raise RuntimeError('Run python tools/prepare_media_tools.py before packaging')

@@ -1,4 +1,5 @@
 """On-demand pinned model downloads with resume, verification and cancellation."""
+from i18n import tr
 import hashlib,json,os,shutil,time,threading
 from pathlib import Path
 import requests
@@ -16,7 +17,7 @@ def catalog():
 
 
 def check_cancel(cancel):
-    if cancel and cancel.is_set():raise DownloadCancelled('模型下载已取消；已下载的内容保留，下次可继续。')
+    if cancel and cancel.is_set():raise DownloadCancelled(tr('模型下载已取消；已下载的内容保留，下次可继续。'))
 
 
 def digest(path,cancel=None):
@@ -70,7 +71,7 @@ def _download(item,target,client,cancel,progress):
             with client.get(item['url'],headers=headers,stream=True,timeout=(12,20)) as response:
                 response.raise_for_status()
                 if offset and response.status_code==206:
-                    if not response.headers.get('Content-Range','').startswith(f'bytes {offset}-'):raise RuntimeError('服务器返回了不匹配的续传位置')
+                    if not response.headers.get('Content-Range','').startswith(f'bytes {offset}-'):raise RuntimeError(tr('服务器返回了不匹配的续传位置'))
                     mode='ab'
                 else:offset=0;mode='wb'
                 total=offset;progress(total)
@@ -79,16 +80,16 @@ def _download(item,target,client,cancel,progress):
                         check_cancel(cancel)
                         if not block:continue
                         stream.write(block);total+=len(block)
-                        if total>item['size']:raise RuntimeError('下载文件超过预期大小')
+                        if total>item['size']:raise RuntimeError(tr('下载文件超过预期大小'))
                         progress(total)
-            if partial.stat().st_size!=item['size']:raise requests.ConnectionError('下载不完整')
+            if partial.stat().st_size!=item['size']:raise requests.ConnectionError(tr('下载不完整'))
             if digest(partial,cancel)!=item['sha256']:
                 # Keep the file for diagnosis; an invalid download is never published.
                 partial.replace(partial.with_name(partial.name+'.invalid-'+str(time.time_ns())))
-                raise RuntimeError('模型校验失败，请重试下载')
+                raise RuntimeError(tr('模型校验失败，请重试下载'))
             partial.replace(target);return
         except (requests.RequestException,OSError) as error:
-            if attempt==2:raise RuntimeError('模型下载未完成，请检查网络后重试；已下载内容会保留。') from error
+            if attempt==2:raise RuntimeError(tr('模型下载未完成，请检查网络后重试；已下载内容会保留。')) from error
             if cancel and cancel.wait(attempt+1):check_cancel(cancel)
 
 
@@ -115,7 +116,7 @@ def ensure_model(model_id,cancel=None,report=None,only=None):
         for item in items:
             check_cancel(cancel)
             name=item['name']
-            if Path(name).name!=name or not name:raise RuntimeError('无效的模型清单路径')
+            if Path(name).name!=name or not name:raise RuntimeError(tr('无效的模型清单路径'))
             target=folder/name
             # Locks are per file, so settings can fetch small tokenizers independently.
             lock=FileLock(str(MODEL_ROOT/'.locks'/hashlib.sha256(str(target).encode()).hexdigest())+'.lock')
@@ -137,7 +138,7 @@ def ensure_model(model_id,cancel=None,report=None,only=None):
                         return ensure_model(model_id,cancel,report,only)
                     worked=True
                     remaining=item['size']-(target.with_name(name+'.part').stat().st_size if target.with_name(name+'.part').exists() else 0)
-                    if shutil.disk_usage(folder).free<max(0,remaining)+32*1024*1024:raise RuntimeError('磁盘空间不足，无法下载模型')
+                    if shutil.disk_usage(folder).free<max(0,remaining)+32*1024*1024:raise RuntimeError(tr('磁盘空间不足，无法下载模型'))
                     reused=False
                     for other_id,other in catalog().items():
                         if other_id==model_id:continue

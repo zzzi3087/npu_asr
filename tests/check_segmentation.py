@@ -146,6 +146,22 @@ for model in ('qwen3-asr-1.7b','mega-asr'):
     feed(r,.5,True);feed(r,1.,False)
     assert texts(events)==['The sample is ready.','We continue with measurements.'],texts(events)
     assert all(v['asr_model']==model for k,v in events if k=='committed')
+# A pause commits pending speech only after a sentence-ending mark; text that
+# merely looks complete waits for the longer unterminated window. Legacy mode
+# keeps the previous unconditional pause commit available as a backup.
+def pause_commit(legacy,text,idle):
+    assembler=SentenceAssembler('sentence',language='English',max_wait=3.,soft_chunks=False,legacy=legacy)
+    hypothesis=words(text)
+    assembler.update(hypothesis,hypothesis,4)
+    return [event['boundary_reason'] for event in assembler.update([],hypothesis,4+idle,idle=idle)]
+unterminated='The detector measures many different particles during each experiment'
+terminated=unterminated+'.'
+assert pause_commit(False,unterminated,1.7)==[]
+assert pause_commit(False,unterminated,2.5)==['pause']
+assert pause_commit(False,terminated,1.7)==['pause']
+assert pause_commit(True,unterminated,1.7)==['pause']
+assert pause_commit(True,terminated,1.7)==['pause']
+
 start=time.perf_counter();s=SentenceAssembler();h=words('The measured value is')
 s.update(h,h,1)
 for i in range(100000):s.update([],None,1.1,idle=.1)

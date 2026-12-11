@@ -6,9 +6,9 @@ from text_rules import (plain,normalized,terminal,number_part,complete_text,
     joins_continuation,sentence_spans,sentence_boundary,rule_language,join_text,CLAUSE_STARTERS,CLOSERS)
 
 MODES={
-    'balanced':dict(endpoint=.64,idle=1.2,incomplete=2.4,soft=8.,hard=26.,maximum=100),
-    'sentence':dict(endpoint=.8,idle=1.6,incomplete=3.2,soft=12.,hard=34.,maximum=140),
-    'fast':dict(endpoint=.48,idle=.85,incomplete=1.8,soft=5.,hard=20.,maximum=80),
+    'balanced':dict(endpoint=.64,idle=1.2,incomplete=2.4,unterminated=2.4,soft=8.,hard=26.,maximum=100),
+    'sentence':dict(endpoint=.8,idle=1.6,incomplete=3.2,unterminated=2.4,soft=12.,hard=34.,maximum=140),
+    'fast':dict(endpoint=.48,idle=.85,incomplete=1.8,unterminated=1.8,soft=5.,hard=20.,maximum=80),
 }
 
 
@@ -44,11 +44,13 @@ class Word:
 
 
 class SentenceAssembler:
-    def __init__(self,mode='balanced',language='English',max_wait=6.,soft_chunks=True):
+    def __init__(self,mode='balanced',language='English',max_wait=6.,soft_chunks=True,legacy=False):
         self.mode=MODES.get(mode,MODES['balanced'])
         self.max_wait=confirmation_wait(max_wait)
         self.language=language
         self.soft_chunks=soft_chunks
+        # Legacy keeps the pre-optimisation cuts available as a settings backup.
+        self.legacy=bool(legacy)
         self.words=[];self.hypothesis=Hypothesis();self.previous=Hypothesis()
         self.next_check=float('inf');self._text='';self.scans=0
         self.sequence=0
@@ -86,10 +88,18 @@ class SentenceAssembler:
             self.sequence+=1
         self._text=' '.join(w.text for w in self.words)
         if self.words:
-            wait=self.mode['idle'] if complete_text(self._text,self.language) else self.mode['incomplete']
+            wait=self.pause_wait(self._text,self.language)
             self.next_check=now+max(.032,wait-idle)
         else:self.next_check=float('inf')
         return results
+
+    def pause_wait(self,text,language):
+        """Silence a pause must reach before pending speech is committed."""
+        if self.legacy:
+            return self.mode['idle'] if complete_text(text,language) else self.mode['incomplete']
+        words=text.split()
+        marked=bool(words) and bool(terminal(words[-1],language=language))
+        return self.mode['idle'] if marked and complete_text(text,language) else self.mode['unterminated']
 
     def lookahead(self,index):
         if index+1<len(self.words):return self.words[index+1].text,self.words[index+1].stamp
@@ -131,10 +141,13 @@ class SentenceAssembler:
             supported=final or acoustic_end or agreed or word.stable_terminal or (word.stable_context and not word.uncertain)
             if supported and (next_text or acoustic_end or final):return index+1,'sentence'
             ended=word.end if word.end is not None else word.stamp+.2
-            if now-ended>=self.max_wait and len(self.right_context(index).split())>=2:
+            # A punctuation mark that never stabilised must not cut a sentence
+            # on its own; legacy mode keeps the original unconditional timeout.
+            stable=self.legacy or word.stable_terminal or word.agreed
+            if stable and now-ended>=self.max_wait and len(self.right_context(index).split())>=2:
                 return index+1,'confirmation_timeout'
         if final:return len(self.words),'stop'
-        wait=self.mode['idle'] if complete_text(text,language) else self.mode['incomplete']
+        wait=self.pause_wait(text,language)
         if idle>=wait:return len(self.words),'pause'
         age=now-self.words[0].stamp
         hard=age>=self.mode['hard'] or len(self.words)>=self.mode['maximum']

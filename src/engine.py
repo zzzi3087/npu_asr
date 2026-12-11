@@ -4,6 +4,7 @@ Model architecture and port conventions follow FluidInference/eddy-audio
 (Apache-2.0); model weights are CC-BY-4.0, NVIDIA / FluidInference.
 Each call decodes an independent window and resets predictor state.
 """
+from i18n import tr
 import json
 import time
 from pathlib import Path
@@ -18,22 +19,22 @@ def read_vocabulary(path,model_id):
     raw=json.loads(Path(path).read_text('utf-8'))
     if model_id=='parakeet-v3':
         blank=int(raw['blank_id']);vocab={str(i):piece for i,piece in enumerate(raw['id_to_token'])}
-        if blank!=8192:raise ValueError('Parakeet v3 词表大小不匹配')
+        if blank!=8192:raise ValueError(tr('Parakeet v3 词表大小不匹配'))
     else:
         # The pinned v2 JSON includes seven extra entries beyond its 1024
         # trained labels. They are not additional logits or a shifted blank.
         blank=1024;vocab={str(i):raw[str(i)] for i in range(blank)}
-    if set(vocab)!={str(i) for i in range(blank)}:raise ValueError('Parakeet 词表编号不完整')
+    if set(vocab)!={str(i) for i in range(blank)}:raise ValueError(tr('Parakeet 词表编号不完整'))
     return vocab,blank
 
 
 class Engine:
     def __init__(self, status=print, device='NPU', feature_backend='numpy',model_dir=None,model_id='parakeet',language='auto'):
-        if device!='NPU':raise ValueError('语音转录神经网络仅允许 NPU 执行')
-        if feature_backend not in ('numpy','gpu','openvino'):raise ValueError('不支持的音频特征计算设备')
+        if device!='NPU':raise ValueError(tr('语音转录神经网络仅允许 NPU 执行'))
+        if feature_backend not in ('numpy','gpu','openvino'):raise ValueError(tr('不支持的音频特征计算设备'))
         self.core = ov.Core()
         if device == 'NPU' and 'NPU' not in self.core.available_devices:
-            raise RuntimeError('未发现 NPU；请检查 Intel NPU 驱动。不会回退 CPU。')
+            raise RuntimeError(tr('未发现 NPU；请检查 Intel NPU 驱动。不会回退 CPU。'))
         self.device = device
         from model_manager import model_dir as resolve_model_dir
         self.model_dir=Path(model_dir) if model_dir is not None else resolve_model_dir(model_id)
@@ -56,10 +57,10 @@ class Engine:
                 self.frontend=V3MelFrontend(self.core,self.model_dir/'parakeet_melspectogram.xml')
             else:self.frontend = MelFrontend(self.core, self.model_dir / 'parakeet_melspectogram.xml')
             self.devices['melspectogram'] = ['CPU']
-            status('特征处理就绪：CPU / NumPy FFT + 稀疏 Mel')
+            status(tr('特征处理就绪：CPU / NumPy FFT + 稀疏 Mel'))
         for component in ([] if self.frontend else ['melspectogram']) + ['encoder', 'decoder', 'joint']:
             target = ('GPU' if feature_backend=='gpu' else 'CPU') if component == 'melspectogram' else device
-            status(f'加载 {component} → {target}（首次编译可能需要数分钟）')
+            status(tr('加载 {0} → {1}（首次编译可能需要数分钟）').format(component, target))
             start = time.perf_counter()
             model = read_ir(self.core,self.model_dir / f'parakeet_{component}.xml')
             if target == 'NPU':
@@ -82,12 +83,12 @@ class Engine:
             actual = compiled.get_property('EXECUTION_DEVICES')
             actual = [actual] if isinstance(actual, str) else list(actual)
             if target == 'NPU' and (not actual or not all(d.startswith('NPU') for d in actual)):
-                raise RuntimeError(f'{component} 执行设备不正确：{actual}')
+                raise RuntimeError(tr('{0} 执行设备不正确：{1}').format(component, actual))
             self.devices[component] = actual
             self.models[component] = compiled
             self.requests[component] = compiled.create_infer_request()
-            status(f'{component} 就绪：{actual}，{time.perf_counter()-start:.1f}s')
-        if int(np.prod(self.models['joint'].output(0).shape))!=self.labels+5:raise ValueError('Parakeet 词表与 joint 输出不匹配')
+            status(tr('{0} 就绪：{1}，{2:.1f}s').format(component, actual, time.perf_counter()-start))
+        if int(np.prod(self.models['joint'].output(0).shape))!=self.labels+5:raise ValueError(tr('Parakeet 词表与 joint 输出不匹配'))
         self.frames = int(self.models['encoder'].input('melspectogram').shape[-1])
         self.max_samples = (self.frames-1 if model_id=='parakeet-v3' else self.frames) * 160
         # Reuse model-owned buffers. Rebinding dictionaries and copying every
@@ -134,7 +135,7 @@ class Engine:
                 shape=self.models['melspectogram'].input(0).partial_shape
                 if shape.is_static:
                     size=shape[-1].get_length()
-                    if pcm.shape[1]>size:raise ValueError('音频超过前处理窗口')
+                    if pcm.shape[1]>size:raise ValueError(tr('音频超过前处理窗口'))
                     input_pcm=np.pad(pcm,((0,0),(0,size-pcm.shape[1])))
                 input_length=input_pcm.shape[1] if self.model_id=='parakeet-v3' else pcm.shape[1]
                 pre.infer({0: input_pcm, 1: np.array([input_length], np.int32)}, share_inputs=True)

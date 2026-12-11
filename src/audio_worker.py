@@ -1,3 +1,4 @@
+from i18n import tr
 import json
 import os
 from pathlib import Path
@@ -63,18 +64,18 @@ class AudioWorker(QThread):
         bias=model_bias(options.get('domain_bias'),model_id)
         engine_key=(model_id,feature_backend,bool(bias['context']))
         if not supported_language(model_id,language):
-            raise RuntimeError('所选模型不支持此转录语言，请更换模型或选择自动识别')
+            raise RuntimeError(tr('所选模型不支持此转录语言，请更换模型或选择自动识别'))
         if self.engine_key!=engine_key:
             import gc
             self.engine=None;gc.collect()
             self.engine_key=None
             self.download_cancel.clear()
-            if self.quit_requested.is_set():raise DownloadCancelled('正在退出')
-            if self.file_task_active and self.file_cancel.is_set():raise DownloadCancelled('文件任务已取消')
+            if self.quit_requested.is_set():raise DownloadCancelled(tr('正在退出'))
+            if self.file_task_active and self.file_cancel.is_set():raise DownloadCancelled(tr('文件任务已取消'))
             if any(needs_download(ident) for ident in (model_id,'silero-vad')):
                 import openvino as ov
                 if 'NPU' not in ov.Core().available_devices:
-                    raise RuntimeError('未发现 Intel NPU，请先安装 Intel NPU 驱动；不会下载模型或回退 CPU/GPU。')
+                    raise RuntimeError(tr('未发现 Intel NPU，请先安装 Intel NPU 驱动；不会下载模型或回退 CPU/GPU。'))
             paths={}
             try:
                 for ident in (model_id,'silero-vad'):
@@ -86,7 +87,7 @@ class AudioWorker(QThread):
             elif model_id in ('qwen3-asr-1.7b','mega-asr'):
                 from qwen_engine import QwenEngine
                 self.engine=QwenEngine(lambda message:self.event.emit('status',message),model_id,language,context=bias['context'],model_dir=paths[model_id])
-            else:raise RuntimeError('不支持的转录模型；不回退 CPU/GPU')
+            else:raise RuntimeError(tr('不支持的转录模型；不回退 CPU/GPU'))
             self.engine_key=engine_key
         if model_id not in PARAKEET_MODELS:self.engine.language=language;self.engine.context=bias['context']
         else:
@@ -185,21 +186,25 @@ class AudioWorker(QThread):
             try:
                 blocks.put_nowait(indata)
             except queue.Full:
-                failure.append('录音缓冲已满，停止以避免静默丢音。')
+                failure.append(tr('录音缓冲已满，停止以避免静默丢音。'))
 
         cls=Recognizer
         if getattr(self.engine,'streaming_mode','')=='utterance':
             from qwen_streaming import QwenRecognizer
             cls=QwenRecognizer
+        # Qwen/Mega recognisers do not take the Parakeet-only keyword arguments.
         confirmation={'confirmation_wait':options.get('confirmation_wait',3.)} if cls is Recognizer else {}
+        legacy=options.get('legacy_segmentation',False)
+        parakeet_only={'legacy_segmentation':legacy} if cls is Recognizer else {}
         final_delivery={'final_delivery_enabled':options.get('final_delivery_enabled',True),
-            'final_delivery_wait':options.get('final_delivery_wait',4.),
+            'final_delivery_wait':4. if legacy else options.get('final_delivery_wait',6.),
             'final_delivery_words':options.get('final_delivery_words',35)}
         recognizer = cls(self.engine, self.emit, quiet=options['quiet'], interval=options['interval'],
             segmentation=options.get('segmentation','balanced'),agc=self.live_gain,gain_provider=lambda:self.live_gain,
             progressive=options.get('progressive_translation',True),
             progressive_limit=options.get('progressive_translation_limit',2),
-            progressive_interval=options.get('progressive_translation_interval',1.),**confirmation,**final_delivery)
+            progressive_interval=options.get('progressive_translation_interval',1.),
+            **parakeet_only,**confirmation,**final_delivery)
         remainder = np.zeros(0, np.float32)
         last_meter = 0
         with capture_source(source,callback) as stream:
@@ -212,14 +217,14 @@ class AudioWorker(QThread):
                 if stopping and stream.active:
                     stream.stop()
                 if failure:
-                    raise RuntimeError('音频采集异常：' + failure[0])
+                    raise RuntimeError(tr('音频采集异常：') + failure[0])
                 try:
                     raw = blocks.get(timeout=.05)
                 except queue.Empty:
                     if stopping:
                         break
                     if not stream.active:
-                        raise RuntimeError('音频来源已断开或音频流停止，请检查收音设置。')
+                        raise RuntimeError(tr('音频来源已断开或音频流停止，请检查收音设置。'))
                     # Some playback endpoints suspend silent loopback packets.
                     # Advance VAD with silence so a final sentence can still finish.
                     if source['kind']=='desktop' and time.monotonic()-last_callback[0]>.15:

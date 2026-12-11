@@ -44,8 +44,8 @@ def final_delivery_enabled(value=True):
     return value if type(value) is bool else True
 
 
-def final_delivery_wait(value=4.):
-    return float(value) if type(value) in (int,float) and math.isfinite(value) and .5<=value<=60 else 4.
+def final_delivery_wait(value=6.):
+    return float(value) if type(value) in (int,float) and math.isfinite(value) and .5<=value<=60 else 6.
 
 
 def final_delivery_words(value=35):
@@ -53,13 +53,13 @@ def final_delivery_words(value=35):
 
 
 def default_settings():
-    return {'version': 3, 'main_layout_version':2, 'selected_profile': 'deepseek', 'translate': True, 'file_translate_default': True,
+    return {'version': 3, 'main_layout_version':2, 'ui_language':'zh', 'legacy_segmentation': False, 'selected_profile': 'deepseek', 'translate': True, 'file_translate_default': True,
         'show_source':True,'show_translation':True,'show_pending_source':False,'progressive_translation':True,'progressive_translation_limit':2,'progressive_translation_interval':1.,
         'close_to_tray':True,'minimize_to_tray':True,
         'asr_model':'parakeet','source_language':'auto','target_language':'简体中文','agc':dict(DEFAULT_AGC),'feature_backend':'numpy','domain_bias':default_domain_bias(),'desktop_captions':default_desktop_captions(),
         'english_size': 24, 'chinese_size': 22, 'opacity': 100, 'topmost': False,
         'quiet': True, 'interval': 1.5, 'segmentation': 'balanced', 'confirmation_wait':3.,
-        'final_delivery_enabled':True,'final_delivery_wait':4.,'final_delivery_words':35,'colors':dict(DEFAULT_COLORS),
+        'final_delivery_enabled':True,'final_delivery_wait':6.,'final_delivery_words':35,'colors':dict(DEFAULT_COLORS),
         'theme':normalize_theme(), 'saved_themes':[], 'typography':default_typography(), 'microphone_name': '', 'audio_source':normalize_audio_source(), 'profiles': [
             {'id': 'deepseek', 'name': 'DeepSeek', 'protocol': 'openai',
              'base_url': 'https://api.deepseek.com', 'model': 'deepseek-flash',
@@ -99,6 +99,8 @@ def load_settings(directory=DATA):
     defaults['progressive_translation_interval']=preview_interval(defaults.get('progressive_translation_interval'))
     defaults['confirmation_wait']=confirmation_wait(defaults.get('confirmation_wait'))
     defaults['final_delivery_enabled']=final_delivery_enabled(defaults.get('final_delivery_enabled'))
+    # Builds before the relaxed gate stored the 4 s default; adopt 6 s once.
+    if saved.get('final_delivery_wait')==4.:defaults['final_delivery_wait']=6.
     defaults['final_delivery_wait']=final_delivery_wait(defaults.get('final_delivery_wait'))
     defaults['final_delivery_words']=final_delivery_words(defaults.get('final_delivery_words'))
     reasoning_modes=('auto','off','low','medium','high','max')

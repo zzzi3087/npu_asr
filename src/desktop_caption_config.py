@@ -1,4 +1,5 @@
 """Portable transparent desktop caption settings, independent of the workbench."""
+from i18n import tr
 import math,re
 from typography import valid_family
 
@@ -13,7 +14,7 @@ def normalize_desktop_captions(value=None,strict=False):
     result=default_desktop_captions()
     if value is None:return result
     if not isinstance(value,dict):
-        if strict:raise ValueError('桌面字幕配置必须是对象')
+        if strict:raise ValueError(tr('桌面字幕配置必须是对象'))
         return result
     limits={'sentence_count':(1,5),'width':(320,2400),'max_lines':(1,8),'source_size':(12,96),'translation_size':(12,96),
         'outline_width':(0,8),'line_height':(1,2),'bilingual_gap':(0,40),'sentence_gap':(0,60),'preview_size':(12,96),'preview_gap':(0,60)}
@@ -30,5 +31,5 @@ def normalize_desktop_captions(value=None,strict=False):
             if isinstance(result[key],int):okay=okay and int(item)==item
             if okay:item=int(item) if isinstance(result[key],int) else float(item)
         if okay:result[key]=item
-        elif strict:raise ValueError('桌面字幕参数无效：'+key)
+        elif strict:raise ValueError(tr('桌面字幕参数无效：')+key)
     return result

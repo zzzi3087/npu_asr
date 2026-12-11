@@ -1,4 +1,5 @@
 """Validated typography and native QTextDocument layout (including line height)."""
+from i18n import tr
 import math,re
 from PySide6.QtGui import QFont,QTextCursor,QTextCharFormat,QTextBlockFormat,QColor
 from caption_visibility import caption_visibility,visible_caption_pair
@@ -28,7 +29,7 @@ def normalize_typography(values=None,strict=False):
     result=default_typography()
     if values is None:return result
     if not isinstance(values,dict):
-        if strict:raise ValueError('字体与间距配置必须是对象')
+        if strict:raise ValueError(tr('字体与间距配置必须是对象'))
         return result
     for key,value in values.items():
         if key not in result:continue
@@ -42,7 +43,7 @@ def normalize_typography(values=None,strict=False):
             if okay:value=int(value) if isinstance(default,int) else float(value)
         else:okay=type(value) is bool
         if okay:result[key]=value
-        elif strict:raise ValueError('字体与间距参数无效：'+key)
+        elif strict:raise ValueError(tr('字体与间距参数无效：')+key)
     return result
 
 
@@ -85,11 +86,11 @@ class CaptionFormatter:
         seconds=max(0,row['start_ms']//1000)
         stamp=f'{seconds//60:02d}:{seconds%60:02d}'
         if row.get('timing')=='approximate':stamp='≈ '+stamp
-        if row.get('provisional'):stamp+=' · 临时译文 · 等待确认' if row['zh'] else ' · 临时字幕 · 等待确认'
+        if row.get('provisional'):stamp+=tr(' · 临时译文 · 等待确认') if row['zh'] else tr(' · 临时字幕 · 等待确认')
         block(stamp,self.colors['subtitle_meta'],self.meta_font,bottom=t['meta_gap'])
         if row['uncertain']:
             char=QTextCharFormat();char.setFont(self.meta_font);char.setForeground(QColor(self.colors['warning']))
-            cursor.insertText(' · 边界待核',char)
+            cursor.insertText(tr(' · 边界待核'),char)
         if source:block(source,self.colors['english'],self.fonts['english'],t['english_line'],
             t['bilingual_gap'] if translation else t['paragraph_gap'])
         if translation:block(translation,self.colors['chinese'],self.fonts['chinese'],t['chinese_line'],t['paragraph_gap'])
@@ -102,7 +103,7 @@ class CaptionFormatter:
         fmt.setTopMargin(t['padding_y'])
         fmt.setLeftMargin(t['padding_x']);fmt.setRightMargin(t['padding_x'])
         char=QTextCharFormat();char.setFont(make_font(t,'ui',t['ui_size']));char.setForeground(QColor(self.colors['muted']))
-        cursor.setBlockFormat(fmt);cursor.setCharFormat(char);cursor.insertText('正在等待确认的语音…',char)
+        cursor.setBlockFormat(fmt);cursor.setCharFormat(char);cursor.insertText(tr('正在等待确认的语音…'),char)
 
 
 def _text_block(doc,first=False):

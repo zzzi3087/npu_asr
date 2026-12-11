@@ -1,4 +1,5 @@
 """Accessible static toggle; redraw only on normal widget/input changes."""
+from i18n import tr
 from PySide6.QtCore import Qt,QSize,QRectF
 from PySide6.QtGui import QPainter,QPen,QPalette
 from PySide6.QtWidgets import QAbstractButton
@@ -9,10 +10,10 @@ class SwitchButton(QAbstractButton):
         super().__init__(parent);self.setText(text);self.setCheckable(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus);self.setCursor(Qt.CursorShape.PointingHandCursor)
     def sizeHint(self):return self.minimumSizeHint()
-    def minimumSizeHint(self):return QSize(self.fontMetrics().horizontalAdvance(self.text()+' · 开')+72,max(36,self.fontMetrics().height()+16))
+    def minimumSizeHint(self):return QSize(self.fontMetrics().horizontalAdvance(self.text()+tr(' · 开'))+72,max(36,self.fontMetrics().height()+16))
     def paintEvent(self,event):
         painter=QPainter(self);painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p=self.palette();label=self.text()+(' · 开' if self.isChecked() else ' · 关')
+        p=self.palette();label=self.text()+(tr(' · 开') if self.isChecked() else tr(' · 关'))
         painter.setPen(p.color(QPalette.ColorRole.WindowText));painter.drawText(self.rect().adjusted(4,0,-60,0),Qt.AlignmentFlag.AlignVCenter,label)
         track=QRectF(self.width()-50,(self.height()-24)/2,44,24)
         painter.setPen(Qt.PenStyle.NoPen);painter.setBrush(p.color(QPalette.ColorRole.Link if self.isChecked() else QPalette.ColorRole.Mid))

@@ -49,6 +49,16 @@ Parakeet 首次下载约 1.2 GB，Qwen/Mega 各约 3 GB；相同文件尽量复�
 - 可开启“跟随系统明亮 / 深色”，在所选配色组内响应 Windows 应用颜色模式切换；无轮询或切换动画。关闭后恢复上次手动配色，点击卡片则固定该套配色。
 - 支持自定义全局颜色、保存主题、配置导入/导出；跟随模式一并保存。升级保留已有手动配色，桌面字幕仍使用独立的颜色设置。
 - 停止收音时不持续进行 ASR 推理；下载进度和界面刷新节流，无持续动画。
+- 界面语言可在“设置 → 工作台字体 → 界面语言”切换：简体中文、English、Deutsch、Français、Italiano、Русский、日本語、한국어；保存后重新启动程序生效。
+
+## 界面语言
+
+界面显示文字不再写死在源码里：源码中的中文字符串是词表键，`src/i18n.py` 的 `tr()` 在运行时从 `resources/lang/<代码>.json` 查找译文，词表缺失的键回退为中文原文。默认语言为简体中文（恒等映射，不加载词表）。
+
+- 启动时在导入界面模块之前读取设置中的 `ui_language`，因此模块级常量也能按所选语言生成；更改语言后需要重新启动程序。
+- 用作标识符的字符串（字典键、下标、比较、设置值、正则与 SQL）不接入 `tr()`，保证切换语言不会改变程序逻辑。
+- 维护工具：`tools/wrap_ui_strings.py`（把界面调用中的中文常量包进 `tr()`，自动跳过标识符用法，并把 f-string 改写为 `tr('模板').format(...)`）、`tools/i18n_extract.py`（导出全部键）、`tools/i18n_check_pack.py <代码> --merge`（合并并校验词表：键齐全、占位符与换行不变）、`tools/i18n_report.py`（列出尚未接入 `tr()` 的中文常量）。
+- 回归测试：`tests/check_i18n.py` 校验各语言词表完整、占位符一致、配置校验，以及英文界面实际渲染结果。
 
 ## 分句与实时延迟
 
@@ -58,6 +68,10 @@ Parakeet 首次下载约 1.2 GB，Qwen/Mega 各约 3 GB；相同文件尽量复�
 - `tests/check_subsecond_delivery.py` 使用已知词尾、受音频进度约束的模拟识别及非零推理耗时，分别统计临时原文和正式提交，并覆盖不同刷新相位、连续讲话、停顿与忙设备。其结果属于仿真，不是实际 NPU、界面绘制或翻译速度测量。
 - 规则采用缓存和词表查询，不增加 ASR 推理或语言识别模型。68 组多语言合成正反例覆盖断句与不断句，仍保留跨窗口短语、缩写和数字单位保护。
 
+- 停顿提交只在待提交文本以句末标点结尾时使用较短门限（整句优先 1.6 秒、均衡 1.2 秒、低延迟 0.85 秒）；否则需要 2.4 秒（低延迟 1.8 秒），避免句中停顿把半句当成完整句。
+- 确认超时提交要求该句末标点已被连续两次识别确认，或该词已被确认；模型在句中误加的句号不会仅凭等待时间切开句子。
+- 强制提交（“正式字幕强制提交”）默认最长等待由 4 秒放宽到 **6 秒**，词数阈值仍为 35；已保存的旧默认值会自动迁移到 6 秒。
+- “设置 → 收音设置 → 旧版切分（更碎，备份）”可恢复优化前的全部行为（含 4 秒强制提交），用于对比或回退。
 - Parakeet 根据词时间与连续识别结果确认句子；取消普通长句的固定字数强制拆分，语音结束后不再额外重复等待。
 - Qwen/Mega 连续两次识别都确认、且已有后文的完整前句可先提交。音频窗口到达上限时保留最后短语，窗口末尾的临时句号会在接续时处理，避免把窗口边界当成句子边界。
 - 缩写（如 Dr.、Eq.）、小数、数字单位、部分英文姓名，以及明显未完成的短语受到保护。词形对齐保留重音字母、俄文和希腊文，并为法语、德语、西班牙语等增加明显未完成短语的保护；这些规则不等于完整语法分析。
@@ -167,6 +181,37 @@ python tests/check_ui_stability.py
 ```
 
 安装后的可执行文件另提供 `--smoke-test --report <local-json-path>`，用于隔离测试界面、音频运行库和 NPU。加 `--model parakeet --wav <wav-path>` 可验证真实模型转录；缺少模型会下载。测试不会启动麦克风收音。
+
+## 命令行控制
+
+安装后的可执行文件支持 `--cli <命令> [参数]`，可在 PowerShell 7 中直接调用，结果以 JSON 输出。
+
+```
+LiveCaptions.exe --cli status                      # 程序状态：版本、设置摘要、队列、历史、是否在运行
+LiveCaptions.exe --cli state                       # 正在运行的程序的实时状态
+LiveCaptions.exe --cli capture start|stop          # 开始 / 停止实时转录
+LiveCaptions.exe --cli files add <路径...>          # 把本地音频加入转录队列
+LiveCaptions.exe --cli files cancel|pause|resume|clear
+LiveCaptions.exe --cli files retry|remove <任务ID>
+LiveCaptions.exe --cli files list                  # 查看队列
+LiveCaptions.exe --cli model <模型ID>              # 实时转录模型
+LiveCaptions.exe --cli language <语言ID>           # 实时转录语言
+LiveCaptions.exe --cli file-model <模型ID>         # 新文件默认模型
+LiveCaptions.exe --cli file-language <语言ID>
+LiveCaptions.exe --cli translate on|off            # 打开 / 关闭翻译
+LiveCaptions.exe --cli target <语言>               # 翻译目标语言
+LiveCaptions.exe --cli session list                # 列出历史会话
+LiveCaptions.exe --cli session open <会话ID>       # 在程序中打开该会话
+LiveCaptions.exe --cli session export <会话ID> <文件>
+LiveCaptions.exe --cli session import <SRT文件>    # 把 SRT 字幕导入为新会话
+LiveCaptions.exe --cli settings export <文件>      # 导出全部设置（不含密钥）
+LiveCaptions.exe --cli settings import <文件>      # 导入设置（需先退出程序）
+LiveCaptions.exe --cli sidebar hide|show           # 隐藏 / 显示左侧历史列表
+LiveCaptions.exe --cli desktop on|off              # 打开 / 关闭桌面字幕
+LiveCaptions.exe --cli quit
+```
+
+读取数据目录的命令（status、files list、session list、settings export、session export/import）不需要程序在运行；其余命令通过仅当前用户可访问的本地命名管道发给正在运行的程序。设置导出不含 API 密钥，密钥仍保存在 Windows 凭据管理器中。
 
 ## 更新预告:
 下个版本将会加入:

@@ -1,13 +1,14 @@
 """Nonmodal local file queue, with per-stage progress and audio measurements."""
+from i18n import tr
 from PySide6.QtCore import Qt,Signal
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QTreeWidget,
     QTreeWidgetItem,QProgressBar,QCheckBox,QFileDialog,QHeaderView,QComboBox,QWidget)
 from file_queue import LABELS,FINISHED,FILE_MODELS,ACTIVE,option_snapshot
 from languages import LANGUAGES,supported_language
 
-OPTION_COLUMNS=(('translate',True,'转录后翻译：勾选后在转录完成时自动翻译；未勾选也可之后手动补译。取消勾选会停止本文件的在途翻译，保留已完成译文。'),
-    ('normalize',True,'自动调整响度：普通音频使用峰值保护的恒定增益；极轻人声夹杂高峰值时，改用轻度降噪、动态增益及响度标准化，目标约 −16 LUFS。只处理临时副本，下次转录时生效。'),
-    ('highpass',False,'降噪：滤除 80 Hz 以下的低频噪声（空调、风声、直流偏置）；默认关闭，以免改变原音。下次转录时生效。'))
+OPTION_COLUMNS=(('translate',True,tr('转录后翻译'),tr('转录后翻译：勾选后在转录完成时自动翻译；未勾选也可之后手动补译。取消勾选会停止本文件的在途翻译，保留已完成译文。')),
+    ('normalize',True,tr('自动调整响度'),tr('自动调整响度：普通音频使用峰值保护的恒定增益；极轻人声夹杂高峰值时，改用轻度降噪、动态增益及响度标准化，目标约 −16 LUFS。只处理临时副本，下次转录时生效。')),
+    ('highpass',False,tr('降噪'),tr('降噪：滤除 80 Hz 以下的低频噪声（空调、风声、直流偏置）；默认关闭，以免改变原音。下次转录时生效。')))
 
 
 class FileTree(QTreeWidget):
@@ -27,29 +28,29 @@ class FileQueueDialog(QDialog):
     def __init__(self,window):
         super().__init__(window)
         self.window=window;self.queue=window.file_queue;self.items={}
-        self.setWindowTitle('本地音频文件 · 实时字幕');self.resize(1160,620);self.setMinimumSize(1000,480)
+        self.setWindowTitle(tr('本地音频文件 · 实时字幕'));self.resize(1160,620);self.setMinimumSize(1000,480)
         layout=QVBoxLayout(self);layout.setContentsMargins(20,16,20,16);layout.setSpacing(12)
-        heading=QLabel('本地音频转录');heading.setObjectName('heading');layout.addWidget(heading)
-        hint=QLabel('添加或拖入多个文件，依次检查响度、预处理和 NPU 转录。每个文件可单独选择模型、响度调整、降噪和翻译，并单独保存到历史。')
+        heading=QLabel(tr('本地音频转录'));heading.setObjectName('heading');layout.addWidget(heading)
+        hint=QLabel(tr('添加或拖入多个文件，依次检查响度、预处理和 NPU 转录。每个文件可单独选择模型、响度调整、降噪和翻译，并单独保存到历史。'))
         hint.setWordWrap(True);hint.setObjectName('muted');layout.addWidget(hint)
-        asr=QHBoxLayout();asr.addWidget(QLabel('新文件默认模型'))
-        self.model_combo=QComboBox();self.model_combo.setAccessibleName('本地文件转录模型')
-        for name,ident in FILE_MODELS:self.model_combo.addItem(name,ident)
-        asr.addWidget(self.model_combo,2);asr.addWidget(QLabel('新文件默认语言'))
-        self.language_combo=QComboBox();self.language_combo.setAccessibleName('本地文件转录语言')
-        for ident,name,_ in LANGUAGES:self.language_combo.addItem(name,ident)
+        asr=QHBoxLayout();asr.addWidget(QLabel(tr('新文件默认模型')))
+        self.model_combo=QComboBox();self.model_combo.setAccessibleName(tr('本地文件转录模型'))
+        for name,ident in FILE_MODELS:self.model_combo.addItem(tr(name),ident)
+        asr.addWidget(self.model_combo,2);asr.addWidget(QLabel(tr('新文件默认语言')))
+        self.language_combo=QComboBox();self.language_combo.setAccessibleName(tr('本地文件转录语言'))
+        for ident,name,_ in LANGUAGES:self.language_combo.addItem(tr(name),ident)
         asr.addWidget(self.language_combo,1);layout.addLayout(asr)
         self.sync_asr_options()
         self.model_combo.currentIndexChanged.connect(self.change_asr_options)
         self.language_combo.currentIndexChanged.connect(self.change_asr_options)
-        self.model_combo.setToolTip('新添加文件使用的默认模型；添加后可在下方列表中逐个修改，不改变实时字幕模型。')
-        self.language_combo.setToolTip('新添加文件使用的默认语言。Parakeet v3 自动辨别欧洲语言，手动语言用于分句与翻译提示；中文请选择 Qwen/Mega。')
+        self.model_combo.setToolTip(tr('新添加文件使用的默认模型；添加后可在下方列表中逐个修改，不改变实时字幕模型。'))
+        self.language_combo.setToolTip(tr('新添加文件使用的默认语言。Parakeet v3 自动辨别欧洲语言，手动语言用于分句与翻译提示；中文请选择 Qwen/Mega。'))
         self.options_label=QLabel();self.options_label.setWordWrap(True);layout.addWidget(self.options_label)
         self.summary=QLabel();self.summary.setWordWrap(True);self.summary.setObjectName('eyebrow');layout.addWidget(self.summary)
         self.tree=FileTree();self.tree.setColumnCount(7)
-        self.tree.setHeaderLabels(['文件','翻译','响度','降噪','状态','处理进度','模型'])
+        self.tree.setHeaderLabels([tr('文件'),tr('翻译'),tr('响度'),tr('降噪'),tr('状态'),tr('处理进度'),tr('模型')])
         header=self.tree.headerItem()
-        for column,text in ((1,'转录后翻译'),(2,'自动调整响度'),(3,'降噪')):
+        for column,text in ((1,tr('转录后翻译')),(2,tr('自动调整响度')),(3,tr('降噪'))):
             header.setToolTip(column,text);header.setTextAlignment(column,Qt.AlignmentFlag.AlignCenter)
         self.tree.setRootIsDecorated(False);self.tree.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
         self.tree.setAlternatingRowColors(True);self.tree.setUniformRowHeights(True)
@@ -59,27 +60,27 @@ class FileQueueDialog(QDialog):
         self.tree.setColumnWidth(4,140);self.tree.setColumnWidth(5,240);self.tree.setColumnWidth(6,200)
         self.tree.paths_dropped.connect(self.add_paths);self.tree.itemSelectionChanged.connect(self.selection_changed)
         self.tree.itemDoubleClicked.connect(lambda *_:self.open_result());layout.addWidget(self.tree,1)
-        self.details=QLabel('选择任务可查看响度、峰值、采样率和预处理结果。')
+        self.details=QLabel(tr('选择任务可查看响度、峰值、采样率和预处理结果。'))
         self.details.setWordWrap(True);self.details.setMinimumHeight(70);self.details.setTextFormat(Qt.TextFormat.PlainText)
         self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse);layout.addWidget(self.details)
         buttons=QHBoxLayout();layout.addLayout(buttons)
-        self.add_button=QPushButton('＋ 添加文件');self.add_button.setObjectName('primary');self.add_button.clicked.connect(self.choose_files);buttons.addWidget(self.add_button)
+        self.add_button=QPushButton(tr('＋ 添加文件'));self.add_button.setObjectName('primary');self.add_button.clicked.connect(self.choose_files);buttons.addWidget(self.add_button)
         self.pause_button=QPushButton();self.pause_button.clicked.connect(lambda:self.queue.pause(not self.queue.paused));buttons.addWidget(self.pause_button)
-        self.cancel_button=QPushButton('取消当前');self.cancel_button.clicked.connect(window.cancel_file);buttons.addWidget(self.cancel_button)
+        self.cancel_button=QPushButton(tr('取消当前'));self.cancel_button.clicked.connect(window.cancel_file);buttons.addWidget(self.cancel_button)
         buttons.addStretch()
-        self.open_button=QPushButton('查看字幕');self.open_button.clicked.connect(self.open_result);buttons.addWidget(self.open_button)
-        self.review_button=QPushButton('核对疑似译文');self.review_button.clicked.connect(self.open_review);buttons.addWidget(self.review_button)
+        self.open_button=QPushButton(tr('查看字幕'));self.open_button.clicked.connect(self.open_result);buttons.addWidget(self.open_button)
+        self.review_button=QPushButton(tr('核对疑似译文'));self.review_button.clicked.connect(self.open_review);buttons.addWidget(self.review_button)
         edits=QHBoxLayout();layout.addLayout(edits)
-        self.retry_button=QPushButton('重试转录');self.retry_button.clicked.connect(lambda:self.queue.retry(self.selected()));edits.addWidget(self.retry_button)
-        self.translate_cancel_button=QPushButton('取消翻译')
+        self.retry_button=QPushButton(tr('重试转录'));self.retry_button.clicked.connect(lambda:self.queue.retry(self.selected()));edits.addWidget(self.retry_button)
+        self.translate_cancel_button=QPushButton(tr('取消翻译'))
         self.translate_cancel_button.clicked.connect(self.cancel_translation);edits.addWidget(self.translate_cancel_button)
-        self.translate_retry_button=QPushButton('翻译 / 补译')
+        self.translate_retry_button=QPushButton(tr('翻译 / 补译'))
         self.translate_retry_button.clicked.connect(self.retry_translation);edits.addWidget(self.translate_retry_button)
-        self.remove_button=QPushButton('移除');self.remove_button.clicked.connect(lambda:self.queue.remove(self.selected()));edits.addWidget(self.remove_button)
-        self.up_button=QPushButton('↑');self.up_button.setToolTip('提前处理选中的等待任务');self.up_button.clicked.connect(lambda:self.queue.move(self.selected(),-1));edits.addWidget(self.up_button)
-        self.down_button=QPushButton('↓');self.down_button.setToolTip('延后处理选中的等待任务');self.down_button.clicked.connect(lambda:self.queue.move(self.selected(),1));edits.addWidget(self.down_button)
+        self.remove_button=QPushButton(tr('移除'));self.remove_button.clicked.connect(lambda:self.queue.remove(self.selected()));edits.addWidget(self.remove_button)
+        self.up_button=QPushButton('↑');self.up_button.setToolTip(tr('提前处理选中的等待任务'));self.up_button.clicked.connect(lambda:self.queue.move(self.selected(),-1));edits.addWidget(self.up_button)
+        self.down_button=QPushButton('↓');self.down_button.setToolTip(tr('延后处理选中的等待任务'));self.down_button.clicked.connect(lambda:self.queue.move(self.selected(),1));edits.addWidget(self.down_button)
         edits.addStretch()
-        clear=QPushButton('清除已结束项');clear.clicked.connect(self.queue.clear_finished);edits.addWidget(clear)
+        clear=QPushButton(tr('清除已结束项'));clear.clicked.connect(self.queue.clear_finished);edits.addWidget(clear)
         self.queue.changed.connect(self.on_changed);self.refresh()
 
     def on_changed(self):
@@ -104,14 +105,14 @@ class FileQueueDialog(QDialog):
         self.queue.set_asr_options(model,language);self.sync_asr_options()
 
     def choose_files(self):
-        paths,_=QFileDialog.getOpenFileNames(self,'选择本地音频文件','',
-            '音频文件 (*.wav *.wave *.mp3 *.m4a *.aac *.flac *.ogg *.opus *.wma *.aiff *.aif *.amr *.mka *.webm);;含音轨的视频 (*.mp4 *.mkv *.mov *.avi);;所有文件 (*)')
+        paths,_=QFileDialog.getOpenFileNames(self,tr('选择本地音频文件'),'',
+            tr('音频文件 (*.wav *.wave *.mp3 *.m4a *.aac *.flac *.ogg *.opus *.wma *.aiff *.aif *.amr *.mka *.webm);;含音轨的视频 (*.mp4 *.mkv *.mov *.avi);;所有文件 (*)'))
         if paths:self.add_paths(paths)
 
     def add_paths(self,paths):
         try:
             count=self.queue.add(paths,self.window.settings)
-            self.window.notify(f'已添加 {count} 个文件；重复等待任务和无效路径已跳过')
+            self.window.notify(tr('已添加 {0} 个文件；重复等待任务和无效路径已跳过').format(count))
         except (ValueError,OSError) as error:self.window.notify(str(error))
 
     def change_file_model(self,ident,combo):
@@ -130,7 +131,7 @@ class FileQueueDialog(QDialog):
         elif job['status']=='completed':
             if self.window.settings.get('translate'):
                 self.window.start_file_translation(sid,retry_failed=True)
-            else:self.window.notify('本文件已勾选翻译；请开启主界面翻译开关后点击“翻译 / 补译”')
+            else:self.window.notify(tr('本文件已勾选翻译；请开启主界面翻译开关后点击“翻译 / 补译”'))
         self.refresh()
 
     def selected(self):
@@ -148,8 +149,8 @@ class FileQueueDialog(QDialog):
             for job in self.queue.jobs:
                 item=QTreeWidgetItem(self.tree);item.setData(0,Qt.ItemDataRole.UserRole,job['id']);item.setText(0,job['name']);item.setToolTip(0,job['path'])
                 boxes=[]
-                for column,(key,default,tip) in enumerate(OPTION_COLUMNS,start=1):
-                    box=QCheckBox();box.setToolTip(tip);box.setAccessibleName(tip.split('：')[0]+' · '+job['name'])
+                for column,(key,default,label,tip) in enumerate(OPTION_COLUMNS,start=1):
+                    box=QCheckBox();box.setToolTip(tip);box.setAccessibleName(label+' · '+job['name'])
                     holder=QWidget();holder.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
                     holder.setStyleSheet('background:transparent;')
                     row=QHBoxLayout(holder);row.setContentsMargins(0,0,0,0);row.setSpacing(0);row.addWidget(box,0,Qt.AlignmentFlag.AlignCenter)
@@ -157,10 +158,10 @@ class FileQueueDialog(QDialog):
                     self.tree.setItemWidget(item,column,holder);boxes.append(box)
                 progress=QProgressBar();progress.setRange(0,100);progress.setFixedHeight(21)
                 self.tree.setItemWidget(item,5,progress)
-                combo=QComboBox();combo.setAccessibleName('文件转录模型 · '+job['name'])
-                for name,ident in FILE_MODELS:combo.addItem(name,ident)
+                combo=QComboBox();combo.setAccessibleName(tr('文件转录模型 · ')+job['name'])
+                for name,ident in FILE_MODELS:combo.addItem(tr(name),ident)
                 combo.setCurrentIndex(combo.findData(job['options'].get('asr_model','parakeet')))
-                combo.setToolTip('本文件使用的转录模型；修改后在下一次转录（含重试）时生效。')
+                combo.setToolTip(tr('本文件使用的转录模型；修改后在下一次转录（含重试）时生效。'))
                 combo.currentIndexChanged.connect(lambda _=None,ident=job['id'],control=combo:self.change_file_model(ident,control))
                 self.tree.setItemWidget(item,6,combo);self.items[job['id']]=(item,progress,combo,boxes)
                 if job['id']==selected:self.tree.setCurrentItem(item)
@@ -170,39 +171,39 @@ class FileQueueDialog(QDialog):
             item,progress,combo,boxes=self.items[job['id']]
             status=LABELS.get(job['status'],job['status'])
             translation=job.get('translation_status','')
-            extra={'translating':'翻译 %d/%d 批'%(job.get('translation_done',0),job.get('translation_total',0)),
-                'completed':'翻译完成','failed':'翻译失败','cancelled':'翻译已取消','disabled':'翻译关闭'}.get(translation,'')
+            extra={'translating':tr('翻译 %d/%d 批')%(job.get('translation_done',0),job.get('translation_total',0)),
+                'completed':tr('翻译完成'),'failed':tr('翻译失败'),'cancelled':tr('翻译已取消'),'disabled':tr('翻译关闭')}.get(translation,'')
             if extra:status+=' · '+extra
             drift=self.queue.option_drift(job['id'])
-            if drift:status+=' · 待重试生效'
+            if drift:status+=tr(' · 待重试生效')
             item.setText(4,status)
-            tips=[value for value in (job.get('error',''),job.get('translation_error','')) if value]
-            if drift:tips.append('当前选择的模型、响度或降噪与上次转录实际使用的不同，重试转录后生效。')
+            tips=[tr(value) for value in (job.get('error',''),job.get('translation_error','')) if value]
+            if drift:tips.append(tr('当前选择的模型、响度或降噪与上次转录实际使用的不同，重试转录后生效。'))
             item.setToolTip(4,'\n'.join(tips))
             editable=job['status'] not in ACTIVE
-            locked='本文件正在处理，结束后可修改；修改在下一次转录时生效。'
+            locked=tr('本文件正在处理，结束后可修改；修改在下一次转录时生效。')
             combo.blockSignals(True);combo.setCurrentIndex(combo.findData(job['options'].get('asr_model','parakeet')));combo.blockSignals(False)
-            combo.setEnabled(editable);combo.setToolTip('本文件使用的转录模型；修改后在下一次转录（含重试）时生效。' if editable else locked)
+            combo.setEnabled(editable);combo.setToolTip(tr('本文件使用的转录模型；修改后在下一次转录（含重试）时生效。') if editable else locked)
             combo.setStyleSheet('' if editable else dim_combo)
-            for column,(key,default,tip) in enumerate(OPTION_COLUMNS,start=1):
+            for column,(key,default,label,tip) in enumerate(OPTION_COLUMNS,start=1):
                 box=boxes[column-1];box.blockSignals(True);box.setChecked(bool(job['options'].get(key,default)));box.blockSignals(False)
                 if column>1:
                     box.setEnabled(editable);box.setToolTip(tip if editable else locked)
                     box.setStyleSheet('' if editable else dim_box)
             if job['status']=='completed' and translation in ('translating','completed','failed','cancelled'):
                 percent=round(job.get('translation_percent',0))
-                progress.setValue(percent);progress.setFormat(f'翻译 {percent}%')
+                progress.setValue(percent);progress.setFormat(tr('翻译 {0}%').format(percent))
             else:
                 progress.setValue(round(job.get('percent',0)));stage=job.get('stage_percent')
-                progress.setFormat('%p% · '+(f'阶段 {stage:.0f}%' if stage is not None else '时长未知'))
+                progress.setFormat('%p% · '+(tr('阶段 {0:.0f}%').format(stage) if stage is not None else tr('时长未知')))
         self.tree.blockSignals(False)
         pending=sum(job['status']=='queued' for job in self.queue.jobs);done=sum(job['status']=='completed' for job in self.queue.jobs)
         translating=sum(job.get('translation_status')=='translating' for job in self.queue.jobs)
-        suffix='已暂停，将在当前任务结束后等待' if self.queue.paused else ('等待停止收音或 NPU 就绪' if pending and not self.queue.available else '按顺序处理')
-        self.summary.setText(f'共 {len(self.queue.jobs)} 项 · 完成 {done} · 等待 {pending} · 翻译中 {translating} · {suffix}')
+        suffix=tr('已暂停，将在当前任务结束后等待') if self.queue.paused else (tr('等待停止收音或 NPU 就绪') if pending and not self.queue.available else tr('按顺序处理'))
+        self.summary.setText(tr('共 {0} 项 · 完成 {1} · 等待 {2} · 翻译中 {3} · {4}').format(len(self.queue.jobs), done, pending, translating, suffix))
         settings=self.window.settings
-        self.options_label.setText(f'上方模型和语言是新添加文件的默认值；每行可单独修改模型、自动调整响度、降噪和转录后翻译。目标：{settings["target_language"]} · 翻译总开关：'+('开启' if settings.get('translate') else '关闭'))
-        self.pause_button.setText('继续队列' if self.queue.paused else '暂停队列')
+        self.options_label.setText(tr('上方模型和语言是新添加文件的默认值；每行可单独修改模型、自动调整响度、降噪和转录后翻译。目标：{0} · 翻译总开关：').format(settings["target_language"])+(tr('开启') if settings.get('translate') else tr('关闭')))
+        self.pause_button.setText(tr('继续队列') if self.queue.paused else tr('暂停队列'))
         self.cancel_button.setEnabled(bool(self.queue.active) and not self.window.closing)
         self.selection_changed()
 
@@ -218,37 +219,37 @@ class FileQueueDialog(QDialog):
         self.open_button.setEnabled(bool(job and job.get('session') and self.window.history.session(job['session'])))
         self.review_button.setEnabled(bool(job and job.get('session') and self.window.history.session(job['session'])))
         if not job:
-            self.details.setText('选择任务可查看响度、峰值、采样率和预处理结果。');return
+            self.details.setText(tr('选择任务可查看响度、峰值、采样率和预处理结果。'));return
         def describe(options):
             model=options.get('asr_model','parakeet');language=options.get('source_language','auto')
-            model_name=next((name for name,ident in FILE_MODELS if ident==model),model)
-            language_name=next((name for ident,name,_ in LANGUAGES if ident==language),language)
-            return (f'模型：{model_name} · 语言：{language_name} · 自动调整响度：'
-                +('开' if options.get('normalize',True) else '关')+' · 降噪：'+('开' if options.get('highpass',False) else '关'))
+            model_name=tr(next((name for name,ident in FILE_MODELS if ident==model),model))
+            language_name=tr(next((name for ident,name,_ in LANGUAGES if ident==language),language))
+            return (tr('模型：{0} · 语言：{1} · 自动调整响度：').format(model_name, language_name)
+                +(tr('开') if options.get('normalize',True) else tr('关'))+tr(' · 降噪：')+(tr('开') if options.get('highpass',False) else tr('关')))
         lines=[job['name']+' · '+LABELS.get(job['status'],'')]
-        if job['status'] in ACTIVE:lines.append('本次转录使用：'+describe(option_snapshot(job['options'])))
+        if job['status'] in ACTIVE:lines.append(tr('本次转录使用：')+describe(option_snapshot(job['options'])))
         else:
-            lines.append('当前选择：'+describe(option_snapshot(job['options'])))
+            lines.append(tr('当前选择：')+describe(option_snapshot(job['options'])))
             applied=job.get('applied')
             if applied:
                 if self.queue.option_drift(job['id']):
-                    lines.append('上次转录实际使用：'+describe(applied)+'。当前选择将在重试转录后生效。')
-                else:lines.append('上次转录实际使用：'+describe(applied))
+                    lines.append(tr('上次转录实际使用：')+describe(applied)+tr('。当前选择将在重试转录后生效。'))
+                else:lines.append(tr('上次转录实际使用：')+describe(applied))
         if job.get('translation_status'):
-            translation_label={'translating':'进行中','completed':'完成','failed':'失败',
-                'cancelled':'已取消','disabled':'已关闭'}.get(job.get('translation_status'),str(job.get('translation_status')))
-            lines.append('批量翻译：'+translation_label+
-                (f' · {job.get("translation_done",0)}/{job.get("translation_total",0)} 批' if job.get('translation_total') else ''))
-        if job.get('translation_flags'):lines.append(f'数量/单位/否定待核标记：{job["translation_flags"]} 处')
-        if job.get('translation_error'):lines.append(job['translation_error'])
+            translation_label={'translating':tr('进行中'),'completed':tr('完成'),'failed':tr('失败'),
+                'cancelled':tr('已取消'),'disabled':tr('已关闭')}.get(job.get('translation_status'),str(job.get('translation_status')))
+            lines.append(tr('批量翻译：')+translation_label+
+                (tr(' · {0}/{1} 批').format(job.get("translation_done",0), job.get("translation_total",0)) if job.get('translation_total') else ''))
+        if job.get('translation_flags'):lines.append(tr('数量/单位/否定待核标记：{0} 处').format(job["translation_flags"]))
+        if job.get('translation_error'):lines.append(tr(job['translation_error']))
         stats=job.get('analysis')
         if stats:
-            def db(value,suffix):return '无法测量' if value is None else f'{value:.1f} {suffix}'
-            lines.append(f'{stats["duration"]:.1f} 秒 · {stats["sample_rate"]} Hz · {stats["channels"]} 声道 · {stats["codec"]}')
-            adjustment='动态语音增强 · 目标约 −16 LUFS' if stats.get('speech_enhancement') else f'增益 {stats["gain_db"]:+.1f} dB'
-            lines.append('响度 '+db(stats['lufs'],'LUFS')+' · 真峰值 '+db(stats['true_peak'],'dBTP')+' · RMS '+db(stats['rms_db'],'dBFS')+' · '+adjustment+' → 16 kHz 单声道')
+            def db(value,suffix):return tr('无法测量') if value is None else f'{value:.1f} {suffix}'
+            lines.append(tr('{0:.1f} 秒 · {1} Hz · {2} 声道 · {3}').format(stats["duration"], stats["sample_rate"], stats["channels"], stats["codec"]))
+            adjustment=tr('动态语音增强 · 目标约 −16 LUFS') if stats.get('speech_enhancement') else tr('增益 {0:+.1f} dB').format(stats["gain_db"])
+            lines.append(tr('响度 ')+db(stats['lufs'],'LUFS')+tr(' · 真峰值 ')+db(stats['true_peak'],'dBTP')+' · RMS '+db(stats['rms_db'],'dBFS')+' · '+adjustment+tr(' → 16 kHz 单声道'))
             lines+=stats.get('warnings',[])
-        if job.get('error'):lines.append(job['error'])
+        if job.get('error'):lines.append(tr(job['error']))
         self.details.setText('\n'.join(lines))
 
     def cancel_translation(self):

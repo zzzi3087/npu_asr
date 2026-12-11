@@ -6,6 +6,7 @@ captions only: no session title, date, cue number, timestamp, status or other
 generated metadata.
 """
 from __future__ import annotations
+from i18n import tr
 
 import csv
 import io
@@ -27,17 +28,17 @@ class ExportFormat:
 
 
 FORMATS = (
-    ExportFormat('srt', 'SRT 字幕', 'srt', 'SRT 字幕 (*.srt)'),
-    ExportFormat('vtt', '网页字幕 VTT', 'vtt', '网页字幕 VTT (*.vtt)'),
-    ExportFormat('txt', '纯文本 TXT · 无时间戳', 'txt', '纯文本 TXT (*.txt)'),
-    ExportFormat('csv', '表格 CSV · 完整记录', 'csv', '表格 CSV (*.csv)'),
-    ExportFormat('json', '完整记录 JSON', 'json', '完整记录 JSON (*.json)'),
+    ExportFormat('srt', tr('SRT 字幕'), 'srt', tr('SRT 字幕 (*.srt)')),
+    ExportFormat('vtt', tr('网页字幕 VTT'), 'vtt', tr('网页字幕 VTT (*.vtt)')),
+    ExportFormat('txt', tr('纯文本 TXT · 无时间戳'), 'txt', tr('纯文本 TXT (*.txt)')),
+    ExportFormat('csv', tr('表格 CSV · 完整记录'), 'csv', tr('表格 CSV (*.csv)')),
+    ExportFormat('json', tr('完整记录 JSON'), 'json', tr('完整记录 JSON (*.json)')),
 )
 FORMAT_BY_KEY = {item.key: item for item in FORMATS}
 CONTENT_MODES = (
-    ('bilingual', '双语 · 原文 + 译文（缺译文时保留原文）'),
-    ('source', '仅原文 · 空原文则省略该句'),
-    ('translation', '仅译文 · 缺译文则省略该句'),
+    ('bilingual', tr('双语 · 原文 + 译文（缺译文时保留原文）')),
+    ('source', tr('仅原文 · 空原文则省略该句')),
+    ('translation', tr('仅译文 · 缺译文则省略该句')),
 )
 CONTENT_LABELS = dict(CONTENT_MODES)
 CONTENT_AWARE_FORMATS = {'srt', 'vtt', 'txt'}
@@ -61,7 +62,7 @@ def export_format(key):
 
 def format_for_suffix(suffix):
     key = str(suffix).lower().lstrip('.')
-    return FORMAT_BY_KEY.get(key) or (ExportFormat('md', 'Markdown 旧版', 'md', '') if key == 'md' else None)
+    return FORMAT_BY_KEY.get(key) or (ExportFormat('md', tr('Markdown 旧版'), 'md', '') if key == 'md' else None)
 
 
 def caption_lines(row, content='bilingual'):
@@ -164,7 +165,7 @@ def render_text(format_key, session, rows, content='bilingual'):
         return json.dumps(payload, ensure_ascii=False, indent=2), 'utf-8'
     if format_key == 'md':
         return _legacy_markdown(session, rows, content), 'utf-8'
-    raise ValueError('请选择 TXT、SRT、VTT、CSV 或 JSON 格式')
+    raise ValueError(tr('请选择 TXT、SRT、VTT、CSV 或 JSON 格式'))
 
 
 def _utf16_units(text):
@@ -221,7 +222,7 @@ def _title_stem(title, extension):
 
 
 def _write_unique(directory, title, extension, text, encoding, used, ordinal):
-    base = sanitize_filename(_title_stem(title, extension), fallback=f'字幕-{ordinal}')
+    base = sanitize_filename(_title_stem(title, extension), fallback='字幕-{0}'.format(ordinal))
     for name in _unique_name_parts(base, extension, used):
         path = Path(directory) / name
         key = _name_key(name)
@@ -253,11 +254,11 @@ def export_single_file(history, session_id, path, content='bilingual'):
     """
     session = history.session(session_id)
     if not session:
-        raise ValueError('请选择一条历史记录')
+        raise ValueError(tr('请选择一条历史记录'))
     path = Path(path)
     target = format_for_suffix(path.suffix)
     if not target:
-        raise ValueError('请选择 TXT、SRT、VTT、CSV 或 JSON 格式')
+        raise ValueError(tr('请选择 TXT、SRT、VTT、CSV 或 JSON 格式'))
     rows = history.rows(session_id)
     text, encoding = render_text(target.key, session, rows, content)
     path.write_text(text, encoding=encoding)
@@ -274,7 +275,7 @@ def export_sessions(history, session_ids, directory, format_key='srt', content='
     if not target:
         return {'directory': str(directory), 'format': format_key, 'content': content,
             'files': [], 'failures': [], 'segment_count': 0,
-            'fatal': '未知的导出格式'}
+            'fatal': tr('未知的导出格式')}
     if content not in CONTENT_LABELS:
         content = 'bilingual'
     directory = Path(directory)
@@ -283,7 +284,7 @@ def export_sessions(history, session_ids, directory, format_key='srt', content='
     try:
         directory.mkdir(parents=True, exist_ok=True)
     except OSError as error:
-        result['fatal'] = f'无法创建导出文件夹：{error}'
+        result['fatal'] = tr('无法创建导出文件夹：{0}').format(error)
         return result
     try:
         used = {_name_key(entry.name) for entry in directory.iterdir()}
@@ -297,7 +298,7 @@ def export_sessions(history, session_ids, directory, format_key='srt', content='
         session = history.session(session_id)
         if not session:
             result['failures'].append({'session_id': session_id, 'title': session_id,
-                'error': '记录已不存在，可能已被删除'})
+                'error': tr('记录已不存在，可能已被删除')})
             continue
         rows = history.rows(session_id)
         try:
@@ -321,13 +322,13 @@ def result_summary(result):
     total = result.get('segment_count', 0)
     if result.get('fatal'):
         return result['fatal']
-    parts = [f'已导出 {len(files)} 个文件，共 {total} 段字幕。']
+    parts = [tr('已导出 {0} 个文件，共 {1} 段字幕。').format(len(files), total)]
     if files:
-        parts.append('保存到：' + result.get('directory', ''))
+        parts.append(tr('保存到：') + result.get('directory', ''))
     if failures:
-        parts.append(f'有 {len(failures)} 个文件未导出：')
+        parts.append(tr('有 {0} 个文件未导出：').format(len(failures)))
         for item in failures[:8]:
-            parts.append(f'· {item.get("title", "记录")}：{item.get("error", "未知错误")}')
+            parts.append(tr('· {0}：{1}').format(item.get("title", "记录"), item.get("error", "未知错误")))
         if len(failures) > 8:
-            parts.append(f'· 另有 {len(failures) - 8} 个失败')
+            parts.append(tr('· 另有 {0} 个失败').format(len(failures) - 8))
     return '\n'.join(parts)

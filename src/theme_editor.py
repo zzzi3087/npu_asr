@@ -1,4 +1,5 @@
 """Editable global color roles with safe preview and preset recovery."""
+from i18n import tr
 import re,copy,uuid
 from PySide6.QtCore import Signal,QTimer
 from PySide6.QtGui import QColor
@@ -21,13 +22,13 @@ class ColorField(QWidget):
         row.setContentsMargins(0,0,0,0)
         self.swatch=QPushButton()
         self.swatch.setFixedSize(38,32)
-        self.swatch.setAccessibleName(label+' · 选择颜色')
-        self.swatch.setToolTip('选择'+label)
+        self.swatch.setAccessibleName(label+tr(' · 选择颜色'))
+        self.swatch.setToolTip(tr('选择')+label)
         self.swatch.clicked.connect(self.pick)
         self.hex=QLineEdit(color)
         self.hex.setFixedWidth(108)
         self.hex.setMaxLength(7)
-        self.hex.setAccessibleName(label+' · 十六进制颜色')
+        self.hex.setAccessibleName(label+tr(' · 十六进制颜色'))
         self.hex.setPlaceholderText('#RRGGBB')
         self.hex.textChanged.connect(self.edited)
         row.addWidget(self.swatch)
@@ -80,23 +81,23 @@ class ThemeEditor(QWidget):
         page=QWidget();content_layout=QVBoxLayout(page)
         content_layout.setContentsMargins(16,16,16,12);content_layout.setSpacing(12)
         root.addWidget(self.scroll);self.scroll.setWidget(page)
-        note=QLabel('两组明暗配色，统一背景、控件与字幕。点击预设立即预览；保存后保留，取消撤销。')
+        note=QLabel(tr('两组明暗配色，统一背景、控件与字幕。点击预设立即预览；保存后保留，取消撤销。'))
         note.setWordWrap(True)
         note.setObjectName('muted')
         content_layout.addWidget(note)
         cards=QHBoxLayout();cards.setSpacing(10);self.cards={}
         for (name,colors),description in zip(PRESETS.items(),PRESET_DESCRIPTIONS):
-            card=ThemeCard(name,description,colors)
+            card=ThemeCard(tr(name),description,colors)
             card.clicked.connect(lambda checked=False,n=name:self.choose_preset(n))
             self.cards[name]=card;cards.addWidget(card,1)
         content_layout.addLayout(cards)
         mode=QHBoxLayout()
-        self.follow=QCheckBox('跟随系统明亮 / 深色');self.follow.setChecked(self.options['follow_system'])
-        self.follow.setToolTip('跟随 Windows 的应用颜色模式；关闭后恢复上次手动配色。')
+        self.follow=QCheckBox(tr('跟随系统明亮 / 深色'));self.follow.setChecked(self.options['follow_system'])
+        self.follow.setToolTip(tr('跟随 Windows 的应用颜色模式；关闭后恢复上次手动配色。'))
         self.follow.toggled.connect(self.mode_changed)
         mode.addWidget(self.follow);mode.addStretch()
-        self.family=QComboBox();self.family.setAccessibleName('自动切换配色组')
-        self.family.setToolTip('自动配色组\n中性灰蓝：雾白 / 墨夜\n柔和暖色：米纸 / 暖岩')
+        self.family=QComboBox();self.family.setAccessibleName(tr('自动切换配色组'))
+        self.family.setToolTip(tr('自动配色组\n中性灰蓝：雾白 / 墨夜\n柔和暖色：米纸 / 暖岩'))
         for key,(label,light,dark) in THEME_FAMILIES.items():self.family.addItem(label,key)
         self.family.setCurrentIndex(self.family.findData(self.options['family']))
         self.family.currentIndexChanged.connect(self.mode_changed)
@@ -106,20 +107,20 @@ class ThemeEditor(QWidget):
         sample=QFrame();sample.setObjectName('themeSample')
         sample_layout=QVBoxLayout(sample);sample_layout.setContentsMargins(12,8,12,8)
         self.sample_en=QLabel('The universe still holds many mysteries.')
-        self.sample_zh=QLabel('宇宙仍藏着许多未解之谜。')
+        self.sample_zh=QLabel(tr('宇宙仍藏着许多未解之谜。'))
         sample_layout.addWidget(self.sample_en);sample_layout.addWidget(self.sample_zh)
         content_layout.addWidget(sample)
-        heading=QLabel('自定义配色');heading.setObjectName('sectionHeading');content_layout.addWidget(heading)
+        heading=QLabel(tr('自定义配色'));heading.setObjectName('sectionHeading');content_layout.addWidget(heading)
         library=QHBoxLayout()
         self.library=QComboBox();self.library.setMinimumWidth(120)
         self.library.activated.connect(self.load_palette)
         library.addWidget(self.library,1)
-        for label,callback in [('另存配色',self.save_palette_dialog),('更新',self.update_palette),('删除',self.delete_palette)]:
+        for label,callback in [(tr('另存配色'),self.save_palette_dialog),(tr('更新'),self.update_palette),(tr('删除'),self.delete_palette)]:
             button=QPushButton(label);button.clicked.connect(callback);library.addWidget(button)
         content_layout.addLayout(library)
         self.refresh_library()
         self.search=QLineEdit()
-        self.search.setPlaceholderText('搜索颜色，例如：背景、字幕、文字、边框')
+        self.search.setPlaceholderText(tr('搜索颜色，例如：背景、字幕、文字、边框'))
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.filter)
         content_layout.addWidget(self.search)
@@ -164,27 +165,27 @@ class ThemeEditor(QWidget):
         self.refresh_library()
 
     def refresh_library(self,ident=None):
-        self.library.blockSignals(True);self.library.clear();self.library.addItem('我的配色方案…',None)
+        self.library.blockSignals(True);self.library.clear();self.library.addItem(tr('我的配色方案…'),None)
         for scheme in self.saved_themes:self.library.addItem(scheme['name'],scheme['id'])
         self.library.setCurrentIndex(max(0,self.library.findData(ident)))
         self.library.blockSignals(False)
 
     def save_palette(self,name,replace=False):
         name=name.strip()
-        if not name or len(name)>80:raise ValueError('配色名称须为 1–80 个字符')
+        if not name or len(name)>80:raise ValueError(tr('配色名称须为 1–80 个字符'))
         colors=dict(self.colors) if self.follow.isChecked() else self.validated_colors()
         existing=next((s for s in self.saved_themes if s['name']==name),None)
-        if existing and not replace:raise ValueError('已有同名配色，请更改名称或点击“更新”')
+        if existing and not replace:raise ValueError(tr('已有同名配色，请更改名称或点击“更新”'))
         if existing:existing['colors']=colors;ident=existing['id']
         else:
-            if len(self.saved_themes)>=100:raise ValueError('最多保存 100 套自定义配色')
+            if len(self.saved_themes)>=100:raise ValueError(tr('最多保存 100 套自定义配色'))
             ident=uuid.uuid4().hex;self.saved_themes.append({'id':ident,'name':name,'colors':colors})
         self.refresh_library(ident)
-        self.validation.setText('配色已加入草稿；点击“保存设置”后保留')
+        self.validation.setText(tr('配色已加入草稿；点击“保存设置”后保留'))
         return ident
 
     def save_palette_dialog(self):
-        name,okay=QInputDialog.getText(self,'保存自定义配色','配色名称')
+        name,okay=QInputDialog.getText(self,tr('保存自定义配色'),tr('配色名称'))
         if okay:
             try:self.save_palette(name)
             except ValueError as error:self.validation.setText(str(error))
@@ -197,14 +198,14 @@ class ThemeEditor(QWidget):
     def update_palette(self):
         ident=self.library.currentData()
         scheme=next((s for s in self.saved_themes if s['id']==ident),None)
-        if not scheme:self.validation.setText('请先选择要更新的自定义配色');return
+        if not scheme:self.validation.setText(tr('请先选择要更新的自定义配色'));return
         try:self.save_palette(scheme['name'],replace=True)
         except ValueError as error:self.validation.setText(str(error))
 
     def delete_palette(self):
         ident=self.library.currentData()
         scheme=next((s for s in self.saved_themes if s['id']==ident),None)
-        if scheme and QMessageBox.question(self,'删除配色','删除自定义配色“'+scheme['name']+'”？当前画面颜色仍会保留。')==QMessageBox.StandardButton.Yes:
+        if scheme and QMessageBox.question(self,tr('删除配色'),tr('删除自定义配色“')+scheme['name']+tr('”？当前画面颜色仍会保留。'))==QMessageBox.StandardButton.Yes:
             self.saved_themes=[s for s in self.saved_themes if s['id']!=ident]
             self.refresh_library()
 
@@ -254,14 +255,15 @@ class ThemeEditor(QWidget):
     def refresh_mode(self,emit=True,sync_fields=True):
         self.colors=effective_colors(self.manual_colors,self.options,self.dark)
         automatic=self.options['follow_system'];self.family.setEnabled(automatic)
-        selected=next((name for name,colors in PRESETS.items() if colors==self.colors),'自定义')
+        selected=next((name for name,colors in PRESETS.items() if colors==self.colors),'')
         for name,card in self.cards.items():card.setChecked(name==selected)
+        selected=tr(selected) if selected else tr('自定义')
         for key,field in self.fields.items():
             if sync_fields:field.set_color(self.colors[key])
             field.setEnabled(not automatic)
-        self.mode_note.setText(('当前跟随系统：'+('深色' if self.dark else '明亮')+' · '+selected+
-            '。点选卡片可固定配色；关闭跟随后可编辑颜色。') if automatic else
-            '当前：'+selected+' · 手动。开启跟随系统后，在所选组内自动切换；关闭后恢复此配色。')
+        self.mode_note.setText((tr('当前跟随系统：')+(tr('深色') if self.dark else tr('明亮'))+' · '+selected+
+            tr('。点选卡片可固定配色；关闭跟随后可编辑颜色。')) if automatic else
+            tr('当前：')+selected+tr(' · 手动。开启跟随系统后，在所选组内自动切换；关闭后恢复此配色。'))
         self.update_sample()
         if emit:
             self.changed.emit(dict(self.colors));self.preview_changed.emit(dict(self.colors))
@@ -273,6 +275,6 @@ class ThemeEditor(QWidget):
                 self.search.clear()
                 self.scroll.ensureWidgetVisible(field)
                 field.hex.setFocus()
-                self.validation.setText('请填写完整的 #RRGGBB：'+field.label)
+                self.validation.setText(tr('请填写完整的 #RRGGBB：')+field.label)
                 raise ValueError(self.validation.text())
         return dict(self.colors)

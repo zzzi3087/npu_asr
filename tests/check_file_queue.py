@@ -90,7 +90,7 @@ try:
     assert w.more_rows.isVisible() and len(w.browser.visible_rows())==100
     w.history.finish(layout_session);w.render_now();settle()
     assert not w.more_rows.isVisible() and len(w.browser.visible_rows())==150
-    assert w.reading_mode() and not w.asr_selection.isVisible() and not w.source_summary.isVisible()
+    assert w.reading_mode() and w.asr_selection.isVisible() and not w.source_summary.isVisible()
     assert not w.desktop_button.isVisible() and not w.preview_frame.isVisible()
     w.set_sidebar_visible(False);settle()
     assert not w.sidebar_frame.isVisible() and w.sidebar_restore.isVisible()

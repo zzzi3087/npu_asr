@@ -1,4 +1,5 @@
 """Bounded, optional long-sentence previews; no timers or persistent draft rows."""
+from i18n import tr
 import uuid
 import math
 from text_agreement import UNITS
@@ -43,7 +44,7 @@ class StablePrefix:
                 prefix=text[:spans[count-1].end()]
                 right=text[spans[count].start():]
                 conjunction=plain(spans[count].group()) in {'and','but','or'} and guards=='English'
-                if (prefix.rstrip().endswith((',', ';', ':', '，', '；', '：'))
+                if (prefix.rstrip().endswith((',', ';', ':', tr('，'), tr('；'), '：'))
                         and complete_text(prefix,guards) and (conjunction or not joins_continuation(prefix,right,guards))):
                     candidate=prefix.strip();break
         if not candidate and now-start>=6 and stable>=minimum:

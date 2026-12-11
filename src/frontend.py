@@ -4,6 +4,7 @@ Use the exported (FP16-rounded) window, filterbanks, preemphasis, log floor
 and normalization epsilon. Floating-point reductions can differ from OV;
 exact digital silence is explicitly normalized to zero.
 """
+from i18n import tr
 import numpy as np
 from model_io import read_ir
 
@@ -57,7 +58,7 @@ class V3MelFrontend:
         basis=constants['aten::to/Convert_3_compressed'].astype(np.float32)
         bank=constants['aten::to/Convert_2_compressed'].astype(np.float32)
         self.kernel=constants['self.preemph_kernel_compressed'].astype(np.float32).reshape(-1)
-        if basis.shape!=(514,1,400) or bank.shape!=(128,257) or len(self.kernel)!=2:raise ValueError('v3 前处理配置不匹配')
+        if basis.shape!=(514,1,400) or bank.shape!=(128,257) or len(self.kernel)!=2:raise ValueError(tr('v3 前处理配置不匹配'))
         self.window=basis[0,0]
         rows,self.bins=np.nonzero(bank);self.weights=bank[rows,self.bins]
         self.starts=np.flatnonzero(np.r_[True,rows[1:]!=rows[:-1]])
@@ -70,7 +71,7 @@ class V3MelFrontend:
 
     def __call__(self,audio):
         x=np.asarray(audio,dtype=np.float32).reshape(-1);count=1501
-        if len(x)>240000:raise ValueError('v3 音频超过 15 秒窗口')
+        if len(x)>240000:raise ValueError(tr('v3 音频超过 15 秒窗口'))
         if np.max(np.abs(x))<1e-10:return np.zeros((1,128,count),np.float32)
         # Include preemphasis across the speech-to-padding edge and every
         # overlapping 400-sample window. Later frames have exactly zero power.

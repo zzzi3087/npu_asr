@@ -1,4 +1,5 @@
 """Explicit microphone / Windows playback-loopback selection. No silent fallback."""
+from i18n import tr
 from contextlib import contextmanager
 import numpy as np
 import sounddevice as sd
@@ -8,11 +9,11 @@ def normalize_audio_source(value=None,strict=False,legacy=''):
     default={'kind':'microphone','device':legacy or ''}
     if value is None:return default
     if not isinstance(value,dict):
-        if strict:raise ValueError('音频来源配置必须是对象')
+        if strict:raise ValueError(tr('音频来源配置必须是对象'))
         return default
     kind=value.get('kind','microphone');device=value.get('device','')
     if kind not in ('microphone','desktop') or not isinstance(device,str) or len(device)>1000:
-        if strict:raise ValueError('音频来源类型或设备名称无效')
+        if strict:raise ValueError(tr('音频来源类型或设备名称无效'))
         return default
     return {'kind':kind,'device':device}
 
@@ -35,7 +36,7 @@ def desktop_devices():
 
 def source_label(value):
     value=normalize_audio_source(value)
-    return ('桌面音频' if value['kind']=='desktop' else '麦克风')+' · '+(value['device'] or '系统默认设备')
+    return (tr('桌面音频') if value['kind']=='desktop' else tr('麦克风'))+' · '+(value['device'] or tr('系统默认设备'))
 
 
 class InputHandle:
@@ -56,12 +57,12 @@ def capture_source(source,callback):
         devices=microphone_devices()
         if source['device']:
             info=next((d for d in devices if d['name']==source['device']),None)
-            if info is None:raise RuntimeError('选定麦克风已不可用，请在设置 → 收音设置中重新选择。')
+            if info is None:raise RuntimeError(tr('选定麦克风已不可用，请在设置 → 收音设置中重新选择。'))
         else:
             hosts=sd.query_hostapis()
             default=next((int(h['default_input_device']) for h in hosts if 'WASAPI' in h['name'] and h['default_input_device']>=0),int(sd.default.device[0]))
             info=next((d for d in devices if d['index']==default),None)
-            if info is None:raise RuntimeError('未发现默认麦克风，请在设置 → 收音设置中选择设备。')
+            if info is None:raise RuntimeError(tr('未发现默认麦克风，请在设置 → 收音设置中选择设备。'))
         extra=sd.WasapiSettings(auto_convert=True) if 'WASAPI' in info['host'] else None
         def receive(data,frames,timing,status):callback(data.copy(),str(status) if status else '')
         with sd.InputStream(device=info['index'],samplerate=info['rate'],channels=1,dtype='float32',
@@ -72,12 +73,12 @@ def capture_source(source,callback):
     with pa.PyAudio() as manager:
         if source['device']:
             info=next((d for d in manager.get_loopback_device_info_generator() if d['name']==source['device']),None)
-            if info is None:raise RuntimeError('选定播放设备已不可用，请在设置 → 收音设置中重新选择。')
+            if info is None:raise RuntimeError(tr('选定播放设备已不可用，请在设置 → 收音设置中重新选择。'))
         else:
             try:info=manager.get_default_wasapi_loopback()
-            except (OSError,LookupError) as error:raise RuntimeError('未找到可采集的默认播放设备，请在收音设置中刷新设备。') from error
+            except (OSError,LookupError) as error:raise RuntimeError(tr('未找到可采集的默认播放设备，请在收音设置中刷新设备。')) from error
         rate=int(info['defaultSampleRate']);channels=int(info['maxInputChannels'])
-        if channels<1:raise RuntimeError('播放设备未提供回环输入通道')
+        if channels<1:raise RuntimeError(tr('播放设备未提供回环输入通道'))
         def receive(data,frames,timing,status):
             callback(np.frombuffer(data,dtype=np.float32).reshape(-1,channels),str(status) if status else '')
             return (None,pa.paContinue)

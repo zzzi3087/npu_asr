@@ -71,9 +71,13 @@ t.update(old,0,3)
 assert not t.update(changed,0,4.5)[0]
 assert not t.close_prefix([(w,stamp+2) for w,stamp in old],old,2)
 for wait,expected in ((.5,True),(6.,False)):
- assembler=SentenceAssembler(max_wait=wait)
  hypothesis=words('The detector is ready. We can continue',.2)
- events=assembler.update(hypothesis,hypothesis,2)
+ # A period seen in a single recognition must not cut a sentence on its own;
+ # the legacy mode keeps the original unconditional confirmation timeout.
+ assembler=SentenceAssembler(max_wait=wait)
+ assert not assembler.update(hypothesis,hypothesis,2),(wait,assembler.text)
+ legacy=SentenceAssembler(max_wait=wait,legacy=True)
+ events=legacy.update(hypothesis,hypothesis,2)
  assert bool(events)==expected,(wait,events)
  if events:assert events[0]['uncertain'] and events[0]['boundary_reason']=='confirmation_timeout'
  assembler=SentenceAssembler(max_wait=wait)

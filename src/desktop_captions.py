@@ -1,4 +1,5 @@
 """Event-driven, transparent outlined captions. No frame loop or animation."""
+from i18n import tr
 import math
 from collections import OrderedDict
 from PySide6.QtCore import Qt,Signal,QTimer,QPointF,QEvent
@@ -8,8 +9,8 @@ from PySide6.QtWidgets import QWidget,QMenu
 from desktop_caption_config import normalize_desktop_captions
 from caption_visibility import visible_caption_pair
 
-SAMPLE_PAIRS=(('The universe still holds many mysteries.','宇宙仍有许多未解之谜。'),
-              ('We search for dark matter and axions.','我们寻找暗物质与轴子。'))
+SAMPLE_PAIRS=(('The universe still holds many mysteries.',tr('宇宙仍有许多未解之谜。')),
+              ('We search for dark matter and axions.',tr('我们寻找暗物质与轴子。')))
 
 
 class DesktopCaptions(QWidget):
@@ -22,7 +23,7 @@ class DesktopCaptions(QWidget):
         flags=Qt.WindowType.Tool|Qt.WindowType.FramelessWindowHint|Qt.WindowType.WindowDoesNotAcceptFocus
         super().__init__(None,flags)
         self.setObjectName('desktopCaptionOverlay')
-        self.setWindowTitle('桌面字幕')
+        self.setWindowTitle(tr('桌面字幕'))
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAutoFillBackground(False);self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -168,7 +169,7 @@ class DesktopCaptions(QWidget):
         if not self.options['preview_enabled']:live=''
         movable=self.adjusting or not self.options['locked']
         if not pairs and not live:
-            if self.adjusting:live='拖动这行文字调整位置'
+            if self.adjusting:live=tr('拖动这行文字调整位置')
             else:self.hide();return
         screen=self._screen();area=screen.availableGeometry()
         width=min(self.options['width'],max(160,area.width()-32));max_height=max(80,area.height()-32)
@@ -260,8 +261,8 @@ class DesktopCaptions(QWidget):
         if self.adjusting:self.end_adjustment();event.accept();return
         if self.options['locked']:return
         menu=QMenu(self)
-        menu.addAction('锁定位置并穿透鼠标').triggered.connect(lambda:self.locked_requested.emit(True))
-        menu.addAction('隐藏桌面字幕').triggered.connect(lambda:self.enabled_requested.emit(False))
+        menu.addAction(tr('锁定位置并穿透鼠标')).triggered.connect(lambda:self.locked_requested.emit(True))
+        menu.addAction(tr('隐藏桌面字幕')).triggered.connect(lambda:self.enabled_requested.emit(False))
         menu.exec(event.globalPos())
 
     def shutdown(self):

@@ -1,19 +1,20 @@
 """Persistent settings pages with compact, searchable category navigation."""
+from i18n import tr
 from PySide6.QtCore import Qt,Signal
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QLineEdit,QListWidget,QListWidgetItem,
     QStackedWidget,QLabel,QSizePolicy,QToolButton)
 
 
 PAGE_INFO={
-    '收音设置':('','音频来源、模型、语言、分句与音量增益。','麦克风 桌面 系统音频 声音 播放设备 NPU Qwen Mega Parakeet 英语 多语言 分句 预览 更新间隔 省电 GPU 特征 音量 自动 手动 增益 轻声 电平 峰值'),
-    '翻译服务':('声音与语言','选择目标语言与服务；密钥留空保留本机已有凭据。','API 地址 模型 密钥 OpenAI Anthropic 翻译 目标语言 云端'),
-    '接口高级参数':('声音与语言','当前翻译服务的高级参数，通常可保持默认。','API JSON 认证 Bearer token Anthropic 工作区 版本'),
-    '桌面字幕':('字幕与外观','独立透明字幕；预览后保存，取消恢复。','悬浮 透明 字体 颜色 字号 描边 位置 锁定 鼠标 间距'),
-    '工作台字体':('字幕与外观','工作台窗口、字体与间距；与桌面字幕分别设置。','字号 窗口 透明度 置顶 原文 译文 字体 行高 间距 粗体'),
-    '工作台配色':('字幕与外观','四套预设、跟随系统与自定义配色。','颜色 全局 配色 背景 文字 按钮 方案 跟随 系统 明亮 黑暗 深色 自动 雾白 墨夜 米纸 暖岩'),
-    '领域词表':('词表与数据','选取当前专业背景与术语；保存后下次收音生效。','物理学 高能 理论 天体 暗物质 专有名词 词表 热词'),
-    '存储与配置':('词表与数据','本机历史位置、配置导入与导出。','历史 保存 导入 导出 配置 备份 存储 文件夹'),
-    '后台与托盘':('窗口与后台','关闭或最小化时隐藏任务栏窗口，后台任务继续运行。','托盘 后台 任务栏 关闭 最小化 隐藏 恢复 退出'),
+    '收音设置':('',tr('音频来源、模型、语言、分句与音量增益。'),tr('麦克风 桌面 系统音频 声音 播放设备 NPU Qwen Mega Parakeet 英语 多语言 分句 预览 更新间隔 省电 GPU 特征 音量 自动 手动 增益 轻声 电平 峰值')),
+    '翻译服务':(tr('声音与语言'),tr('选择目标语言与服务；密钥留空保留本机已有凭据。'),tr('API 地址 模型 密钥 OpenAI Anthropic 翻译 目标语言 云端')),
+    '接口高级参数':(tr('声音与语言'),tr('当前翻译服务的高级参数，通常可保持默认。'),tr('API JSON 认证 Bearer token Anthropic 工作区 版本')),
+    '桌面字幕':(tr('字幕与外观'),tr('独立透明字幕；预览后保存，取消恢复。'),tr('悬浮 透明 字体 颜色 字号 描边 位置 锁定 鼠标 间距')),
+    '工作台字体':(tr('字幕与外观'),tr('工作台窗口、字体与间距；与桌面字幕分别设置。'),tr('字号 窗口 透明度 置顶 原文 译文 字体 行高 间距 粗体')),
+    '工作台配色':(tr('字幕与外观'),tr('四套预设、跟随系统与自定义配色。'),tr('颜色 全局 配色 背景 文字 按钮 方案 跟随 系统 明亮 黑暗 深色 自动 雾白 墨夜 米纸 暖岩')),
+    '领域词表':(tr('词表与数据'),tr('选取当前专业背景与术语；保存后下次收音生效。'),tr('物理学 高能 理论 天体 暗物质 专有名词 词表 热词')),
+    '存储与配置':(tr('词表与数据'),tr('本机历史位置、配置导入与导出。'),tr('历史 保存 导入 导出 配置 备份 存储 文件夹')),
+    '后台与托盘':(tr('窗口与后台'),tr('关闭或最小化时隐藏任务栏窗口，后台任务继续运行。'),tr('托盘 后台 任务栏 关闭 最小化 隐藏 恢复 退出')),
 }
 
 
@@ -23,13 +24,13 @@ class SettingsPages(QWidget):
         super().__init__(parent);self.pages=[];self.order=[];self._ready=False
         row=QHBoxLayout(self);row.setContentsMargins(0,0,0,0);row.setSpacing(18)
         side=QWidget();side.setFixedWidth(184);column=QVBoxLayout(side);column.setContentsMargins(0,0,0,0)
-        self.search=QLineEdit();self.search.setPlaceholderText('查找设置…');self.search.setClearButtonEnabled(True)
-        self.search.setAccessibleName('搜索设置分类');column.addWidget(self.search)
+        self.search=QLineEdit();self.search.setPlaceholderText(tr('查找设置…'));self.search.setClearButtonEnabled(True)
+        self.search.setAccessibleName(tr('搜索设置分类'));column.addWidget(self.search)
         self.navigation=QListWidget();self.navigation.setObjectName('settingsNavigation')
         self.navigation.setStyleSheet('QListWidget::item { padding:6px 10px; margin:1px 0; }')
         self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         column.addWidget(self.navigation,1)
-        self.no_results=QLabel('未找到相关分类');self.no_results.setObjectName('muted');self.no_results.hide();column.addWidget(self.no_results)
+        self.no_results=QLabel(tr('未找到相关分类'));self.no_results.setObjectName('muted');self.no_results.hide();column.addWidget(self.no_results)
         row.addWidget(side)
         content=QWidget();detail=QVBoxLayout(content);detail.setContentsMargins(0,0,0,0);detail.setSpacing(8)
         self.heading=QLabel();self.heading.setObjectName('sectionHeading');detail.addWidget(self.heading)
@@ -53,8 +54,9 @@ class SettingsPages(QWidget):
         self.navigation.blockSignals(True);self.navigation.clear()
         for index in self.order:
             _,title=self.pages[index];category,description,keywords=PAGE_INFO[title]
-            if query and query not in (title+' '+description+' '+keywords).casefold():continue
-            item=QListWidgetItem(title);item.setData(Qt.ItemDataRole.UserRole,index);item.setToolTip(description)
+            haystack=(title+' '+tr(title)+' '+description+' '+keywords).casefold()
+            if query and query not in haystack:continue
+            item=QListWidgetItem(tr(title));item.setData(Qt.ItemDataRole.UserRole,index);item.setToolTip(tr(description))
             self.navigation.addItem(item);matches+=1
             if index==selected:self.navigation.setCurrentItem(item)
         self.navigation.blockSignals(False);self.no_results.setVisible(not matches)
@@ -68,7 +70,7 @@ class SettingsPages(QWidget):
 
     def _changed(self,index):
         if index<0 or index>=len(self.pages):return
-        title=self.pages[index][1];self.heading.setText(title);self.description.setText(PAGE_INFO.get(title,('',title,''))[1])
+        title=self.pages[index][1];self.heading.setText(tr(title));self.description.setText(tr(PAGE_INFO.get(title,('',title,''))[1]))
         self.navigation.blockSignals(True)
         for n in range(self.navigation.count()):
             item=self.navigation.item(n)

@@ -265,8 +265,8 @@ def test_retry_preserves_completed_batches():
     assert len(transport.payloads) == 1
     payload = transport.payloads[0]
     assert [row['id'] for row in payload['translate']] == [row['id'] for row in batches[1]['items']['target']]
-    assert 500 < sum(map(estimate_tokens, payload['context_before'])) <= 2000
-    assert 300 < sum(map(estimate_tokens, payload['context_after'])) <= 1000
+    assert 100 < sum(map(estimate_tokens, payload['context_before'])) <= 500
+    assert 100 < sum(map(estimate_tokens, payload['context_after'])) <= 300
     assert payload['prior_translated']
     assert history.review_cues(sid)[0]['flags'] == [flag]
     assert [(r['id'], r['en'], r['start_ms'], r['end_ms']) for r in history.rows(sid)] == raw

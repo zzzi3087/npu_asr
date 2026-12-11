@@ -1,4 +1,5 @@
 """Compact history entries; one shared menu is owned by the main window."""
+from i18n import tr
 from PySide6.QtCore import Qt,Signal
 from PySide6.QtWidgets import QFrame,QLabel,QToolButton,QHBoxLayout,QVBoxLayout,QSizePolicy
 
@@ -20,7 +21,7 @@ class HistoryRow(QFrame):
         for label in (self.title,self.detail):label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         text.addWidget(self.title);text.addWidget(self.detail);layout.addLayout(text,1)
         self.menu_button=QToolButton();self.menu_button.setText('...');self.menu_button.setObjectName('historyMenu')
-        self.menu_button.setFixedSize(28,28);self.menu_button.setToolTip('重命名或删除此记录')
+        self.menu_button.setFixedSize(28,28);self.menu_button.setToolTip(tr('重命名或删除此记录'))
         self.menu_button.clicked.connect(lambda:self.menu_requested.emit(self.sid,self.menu_button))
         layout.addWidget(self.menu_button,0,Qt.AlignmentFlag.AlignTop)
 
@@ -29,7 +30,7 @@ class HistoryRow(QFrame):
         if key==self.record_key:return False
         self.record_key=key
         self.full_title=title;self.setToolTip(title)
-        self.menu_button.setAccessibleName('记录操作：'+title)
+        self.menu_button.setAccessibleName(tr('记录操作：')+title)
         if self.detail.text()!=detail:self.detail.setText(detail)
         self.elide_title()
         return True

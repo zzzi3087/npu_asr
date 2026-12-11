@@ -1,4 +1,5 @@
 """Bounded near-real-time utterances; no invented word alignment or NN fallback."""
+from i18n import tr
 from collections import deque
 import math
 import time
@@ -96,7 +97,7 @@ class QwenRecognizer:
         if self.active:self.silence=0 if speech else self.silence+len(block)
         return probability
     def append(self,block):
-        if self.size+len(block)>len(self.storage):raise RuntimeError('音频积压超过窗口，停止以避免丢音')
+        if self.size+len(block)>len(self.storage):raise RuntimeError(tr('音频积压超过窗口，停止以避免丢音'))
         self.storage[self.size:self.size+len(block)]=block;self.size+=len(block)
     def commit(self,event):
         self.emit('committed',dict(event,asr_model=self.engine.model_id))
@@ -178,7 +179,7 @@ class QwenRecognizer:
                 self.reset()
                 if stop:self.poll(stop=True)
             return
-        if self.size>self.engine.max_samples:raise RuntimeError('Qwen 音频超过 NPU 窗口，未回退其他设备')
+        if self.size>self.engine.max_samples:raise RuntimeError(tr('Qwen 音频超过 NPU 窗口，未回退其他设备'))
         # Same audio cannot produce a better final result than the one already
         # stored; never decode it again. This also covers stop while the last
         # preview is still the newest available result.

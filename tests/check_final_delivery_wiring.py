@@ -159,3 +159,16 @@ with tempfile.TemporaryDirectory() as directory:
         window.history.close()
 
     print('final delivery UI -> app options -> worker -> both recognizers passed')
+
+# The production call sites must only pass keywords each recognizer accepts.
+import inspect
+from streaming import Recognizer as RealRecognizer
+from qwen_streaming import QwenRecognizer as RealQwenRecognizer
+shared = {'quiet', 'interval', 'segmentation', 'agc', 'gain_provider', 'progressive',
+          'progressive_limit', 'progressive_interval', 'final_delivery_enabled',
+          'final_delivery_wait', 'final_delivery_words'}
+for cls, extra in ((RealRecognizer, {'confirmation_wait', 'legacy_segmentation'}), (RealQwenRecognizer, set())):
+    accepted = set(inspect.signature(cls.__init__).parameters) - {'self', 'engine', 'emit'}
+    missing = (shared | extra) - accepted
+    assert not missing, (cls.__name__, sorted(missing))
+

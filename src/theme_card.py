@@ -1,4 +1,5 @@
 """Static miniature workspaces for the four presets; keyboard accessible."""
+from i18n import tr
 from PySide6.QtCore import Qt,QRectF,QSize
 from PySide6.QtGui import QColor,QPainter,QPen
 from PySide6.QtWidgets import QAbstractButton,QSizePolicy
@@ -9,7 +10,7 @@ class ThemeCard(QAbstractButton):
         super().__init__(parent)
         self.colors=colors;self.description=description
         self.setText(name);self.setAccessibleName(name+' · '+description)
-        self.setToolTip(name+'：'+description+'。点击使用此配色，并关闭自动切换。')
+        self.setToolTip(tr('{0}：{1}。点击使用此配色，并关闭自动切换。').format(name,description))
         self.setCheckable(True);self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
         self.setFixedHeight(120);self.setMinimumWidth(100)

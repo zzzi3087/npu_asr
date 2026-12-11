@@ -1,4 +1,5 @@
 """Portable local domain profiles; model-specific bias is always opt-in."""
+from i18n import tr
 import math,re,uuid
 
 def default_domain_bias():
@@ -20,56 +21,56 @@ def default_domain_bias():
 def normalize_domain_bias(value=None,strict=False):
     try:
         if value is None:return default_domain_bias()
-        if not isinstance(value,dict):raise ValueError('领域词表配置必须是对象')
+        if not isinstance(value,dict):raise ValueError(tr('领域词表配置必须是对象'))
         result=default_domain_bias()
         for key in ('parakeet','parakeet_v3','qwen','mega','translation_enabled'):
             v=value.get(key,False)
-            if type(v) is not bool:raise ValueError('领域增强开关必须是布尔值')
+            if type(v) is not bool:raise ValueError(tr('领域增强开关必须是布尔值'))
             result[key]=v
         strength=value.get('strength',1.2)
-        if type(strength) not in (int,float) or not math.isfinite(strength) or not 0<=strength<=2:raise ValueError('词组加权强度须为 0–2')
+        if type(strength) not in (int,float) or not math.isfinite(strength) or not 0<=strength<=2:raise ValueError(tr('词组加权强度须为 0–2'))
         result['strength']=float(strength)
         profiles=value.get('profiles',result['profiles'])
-        if not isinstance(profiles,list) or not 1<=len(profiles)<=32:raise ValueError('领域方案数量须为 1–32')
+        if not isinstance(profiles,list) or not 1<=len(profiles)<=32:raise ValueError(tr('领域方案数量须为 1–32'))
         result['profiles']=[];ids=set();names=set()
         for profile in profiles:
-            if not isinstance(profile,dict):raise ValueError('领域方案格式无效')
+            if not isinstance(profile,dict):raise ValueError(tr('领域方案格式无效'))
             ident=profile.get('id') or uuid.uuid4().hex;name=profile.get('name','')
-            if not isinstance(ident,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',ident) or ident in ids:raise ValueError('领域方案 ID 无效或重复')
-            if not isinstance(name,str) or not 1<=len(name.strip())<=80 or name.strip().casefold() in names:raise ValueError('领域名称为空、重复或过长')
+            if not isinstance(ident,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',ident) or ident in ids:raise ValueError(tr('领域方案 ID 无效或重复'))
+            if not isinstance(name,str) or not 1<=len(name.strip())<=80 or name.strip().casefold() in names:raise ValueError(tr('领域名称为空、重复或过长'))
             background=profile.get('background','');terms=profile.get('terms',[])
-            if not isinstance(background,str) or len(background)>600:raise ValueError('领域背景须在 600 字符以内')
-            if not isinstance(terms,list) or len(terms)>64:raise ValueError('每个领域最多 64 个词组')
+            if not isinstance(background,str) or len(background)>600:raise ValueError(tr('领域背景须在 600 字符以内'))
+            if not isinstance(terms,list) or len(terms)>64:raise ValueError(tr('每个领域最多 64 个词组'))
             clean=[];seen=set()
             for term in terms:
-                if not isinstance(term,str) or not 1<=len(term.strip())<=160 or '\n' in term or '\r' in term:raise ValueError('术语须为非空单行文字，最长 160 字符')
+                if not isinstance(term,str) or not 1<=len(term.strip())<=160 or '\n' in term or '\r' in term:raise ValueError(tr('术语须为非空单行文字，最长 160 字符'))
                 term=term.strip()
                 if term not in seen:clean.append(term);seen.add(term)
-            if len(background)+sum(map(len,clean))>4096:raise ValueError('领域背景与词表总长度过长')
+            if len(background)+sum(map(len,clean))>4096:raise ValueError(tr('领域背景与词表总长度过长'))
             if any(tag in background+'\n'+'\n'.join(clean) for tag in ('<|im_start|>','<|im_end|>','<|audio','<asr_text>','<|endoftext|>')):
-                raise ValueError('领域词表不能包含模型控制标记')
+                raise ValueError(tr('领域词表不能包含模型控制标记'))
             preferred=profile.get('preferred_names',{})
-            if not isinstance(preferred,dict) or len(preferred)>32:raise ValueError('首选译名须按目标语言分组，最多 32 种语言')
+            if not isinstance(preferred,dict) or len(preferred)>32:raise ValueError(tr('首选译名须按目标语言分组，最多 32 种语言'))
             preferred_clean={};entry_count=0;preferred_size=0
             for language,mapping in preferred.items():
-                if not isinstance(language,str) or not 1<=len(language.strip())<=80 or '\n' in language or '\r' in language:raise ValueError('首选译名目标语言无效')
+                if not isinstance(language,str) or not 1<=len(language.strip())<=80 or '\n' in language or '\r' in language:raise ValueError(tr('首选译名目标语言无效'))
                 language=language.strip()
-                if language.casefold() in {key.casefold() for key in preferred_clean} or not isinstance(mapping,dict):raise ValueError('首选译名语言重复或格式无效')
+                if language.casefold() in {key.casefold() for key in preferred_clean} or not isinstance(mapping,dict):raise ValueError(tr('首选译名语言重复或格式无效'))
                 target={};seen_sources=set()
                 for source,preferred_name in mapping.items():
                     for item in (source,preferred_name):
-                        if not isinstance(item,str) or not 1<=len(item.strip())<=160 or '\n' in item or '\r' in item:raise ValueError('原文与首选译名须为非空单行文字，最长 160 字符')
-                        if any(tag in item for tag in ('<|im_start|>','<|im_end|>','<|audio','<asr_text>','<|endoftext|>')):raise ValueError('首选译名不能包含模型控制标记')
+                        if not isinstance(item,str) or not 1<=len(item.strip())<=160 or '\n' in item or '\r' in item:raise ValueError(tr('原文与首选译名须为非空单行文字，最长 160 字符'))
+                        if any(tag in item for tag in ('<|im_start|>','<|im_end|>','<|audio','<asr_text>','<|endoftext|>')):raise ValueError(tr('首选译名不能包含模型控制标记'))
                     source=source.strip();preferred_name=preferred_name.strip()
-                    if source.casefold() in seen_sources:raise ValueError('同一目标语言存在重复原文术语')
+                    if source.casefold() in seen_sources:raise ValueError(tr('同一目标语言存在重复原文术语'))
                     seen_sources.add(source.casefold());target[source]=preferred_name
                     entry_count+=1;preferred_size+=len(source)+len(preferred_name)
                 preferred_clean[language]=target
-            if entry_count>256 or preferred_size>16384:raise ValueError('首选译名最多 256 对，总长度最多 16384 字符')
+            if entry_count>256 or preferred_size>16384:raise ValueError(tr('首选译名最多 256 对，总长度最多 16384 字符'))
             result['profiles'].append({'id':ident,'name':name.strip(),'background':background.strip(),'terms':clean,'preferred_names':preferred_clean})
             ids.add(ident);names.add(name.strip().casefold())
         result['active']=value.get('active',result['profiles'][0]['id'])
-        if result['active'] not in ids:raise ValueError('所选领域不存在')
+        if result['active'] not in ids:raise ValueError(tr('所选领域不存在'))
         return result
     except (ValueError,TypeError):
         if strict:raise
@@ -91,7 +92,7 @@ def model_bias(value,model_id):
     if not key or not config[key]:return {'context':'','terms':[],'strength':0.}
     if model_id=='parakeet':
         terms=[t for t in profile['terms'] if all(ord(c)<128 for c in t)]
-        if not terms:raise ValueError('Parakeet 需要英文词组，请切换到英文领域方案')
+        if not terms:raise ValueError(tr('Parakeet 需要英文词组，请切换到英文领域方案'))
         return {'context':'','terms':terms,'strength':config['strength']}
     if model_id=='parakeet-v3':return {'context':'','terms':profile['terms'],'strength':config['strength']}
     return {'context':build_context(profile),'terms':[],'strength':0.}

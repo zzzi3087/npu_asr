@@ -1,4 +1,5 @@
 """Static native tray icon, updated only when application state changes."""
+from i18n import tr
 from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QSystemTrayIcon,QMenu
 from app_paths import VERSION
@@ -9,17 +10,17 @@ class TrayController(QObject):
         super().__init__(window)
         self.window=window;self.factory=factory or QSystemTrayIcon;self.icon=None;self._key=None
         self.menu=QMenu(window)
-        self.show_action=self.menu.addAction('显示主窗口',window.restore_from_tray)
-        self.hide_action=self.menu.addAction('隐藏到托盘',window.hide_to_tray)
+        self.show_action=self.menu.addAction(tr('显示主窗口'),window.restore_from_tray)
+        self.hide_action=self.menu.addAction(tr('隐藏到托盘'),window.hide_to_tray)
         self.menu.addSeparator()
-        self.capture_action=self.menu.addAction('开始收音',self.toggle_capture)
-        self.desktop_action=self.menu.addAction('桌面字幕');self.desktop_action.setCheckable(True)
+        self.capture_action=self.menu.addAction(tr('开始收音'),self.toggle_capture)
+        self.desktop_action=self.menu.addAction(tr('桌面字幕'));self.desktop_action.setCheckable(True)
         self.desktop_action.triggered.connect(lambda enabled:window.change_desktop(enabled=enabled))
-        self.move_action=self.menu.addAction('调整字幕位置',window.desktop.begin_adjustment)
-        self.settings_action=self.menu.addAction('设置',self.open_settings)
-        self.files_action=self.menu.addAction('音频文件与队列',window.open_files)
+        self.move_action=self.menu.addAction(tr('调整字幕位置'),window.desktop.begin_adjustment)
+        self.settings_action=self.menu.addAction(tr('设置'),self.open_settings)
+        self.files_action=self.menu.addAction(tr('音频文件与队列'),window.open_files)
         self.menu.addSeparator()
-        self.quit_action=self.menu.addAction('退出',window.request_quit)
+        self.quit_action=self.menu.addAction(tr('退出'),window.request_quit)
         self.menu.aboutToShow.connect(self.refresh)
         if self.factory.isSystemTrayAvailable():
             self.icon=self.factory(window.windowIcon(),window)
@@ -40,8 +41,8 @@ class TrayController(QObject):
         self.desktop_action.setChecked(key[-1])
         self.move_action.setEnabled(bool(key[-1] and not w.closing))
         for action in (self.show_action,self.hide_action,self.settings_action,self.files_action,self.quit_action):action.setEnabled(not w.closing)
-        status='正在退出' if w.closing else ('正在收音' if w.capturing else ('文件转录中' if w.file_queue.active else ('模型下载中' if w.downloading else '已停止收音')))
-        if self.icon:self.icon.setToolTip(f'实时字幕 {VERSION} · {status}')
+        status=tr('正在退出') if w.closing else (tr('正在收音') if w.capturing else (tr('文件转录中') if w.file_queue.active else (tr('模型下载中') if w.downloading else tr('已停止收音'))))
+        if self.icon:self.icon.setToolTip(tr('实时字幕 {0} · {1}').format(VERSION, status))
 
     def toggle_capture(self):
         self.window.toggle();self.refresh()
