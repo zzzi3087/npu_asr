@@ -969,5 +969,6 @@
  "重新分句预览": "Re-segmentation preview",
  "默认不显示；开启后在边界不可靠的字幕时间旁显示“边界待核”。": "Hidden by default; when enabled, captions with an unreliable boundary show “boundary to verify” next to their time.",
  "纯黑 · 中性灰": "Pure black · neutral gray",
- "中性黑白": "Neutral black and white"
+ "中性黑白": "Neutral black and white",
+ "记录模式 · 只按完整句提交": "Record mode · commit complete sentences only"
 }

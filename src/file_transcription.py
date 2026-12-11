@@ -43,7 +43,7 @@ def transcribe_file(engine,job,cancel,emit,recognizer_factory=None):
         # conservative boundaries and do not force timed final segments.
         file_options={} if getattr(engine,'streaming_mode','')=='utterance' else {'file_mode':True}
         recognizer=factory(engine,result,quiet=options.get('quiet',True),interval=interval,
-            segmentation=options.get('segmentation','balanced'),agc=options.get('agc'),
+            segmentation='record',agc=options.get('agc'),
             **({'legacy_segmentation':options.get('legacy_segmentation',False)} if factory is Recognizer else {}),
             final_delivery_enabled=False,**file_options)
         with sf.SoundFile(str(pcm)) as audio:

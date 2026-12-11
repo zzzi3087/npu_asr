@@ -969,5 +969,6 @@
  "重新分句预览": "Aperçu de la resegmentation",
  "默认不显示；开启后在边界不可靠的字幕时间旁显示“边界待核”。": "Masqué par défaut ; activé, les sous-titres à limite incertaine affichent « limite à vérifier » à côté de l’heure.",
  "纯黑 · 中性灰": "Noir pur · gris neutre",
- "中性黑白": "Noir et blanc neutres"
+ "中性黑白": "Noir et blanc neutres",
+ "记录模式 · 只按完整句提交": "Mode enregistrement · ne valider que les phrases complètes"
 }

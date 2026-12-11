@@ -9,6 +9,8 @@ MODES={
     'balanced':dict(endpoint=.64,idle=1.2,incomplete=2.4,unterminated=2.4,soft=8.,hard=26.,maximum=100),
     'sentence':dict(endpoint=.8,idle=1.6,incomplete=3.2,unterminated=2.4,soft=12.,hard=34.,maximum=140),
     'fast':dict(endpoint=.48,idle=.85,incomplete=1.8,unterminated=1.8,soft=5.,hard=20.,maximum=80),
+    # Record mode ignores latency: only real sentence ends and endpoints commit.
+    'record':dict(endpoint=1.6,idle=4.,incomplete=8.,unterminated=8.,soft=1e9,hard=1e9,maximum=60),
 }
 
 
@@ -51,6 +53,7 @@ class SentenceAssembler:
         self.soft_chunks=soft_chunks
         # Legacy keeps the pre-optimisation cuts available as a settings backup.
         self.legacy=bool(legacy)
+        self.record=mode=='record'
         self.words=[];self.hypothesis=Hypothesis();self.previous=Hypothesis()
         self.next_check=float('inf');self._text='';self.scans=0
         self.sequence=0
@@ -144,11 +147,16 @@ class SentenceAssembler:
             # A punctuation mark that never stabilised must not cut a sentence
             # on its own; legacy mode keeps the original unconditional timeout.
             stable=self.legacy or word.stable_terminal or word.agreed
-            if stable and now-ended>=self.max_wait and len(self.right_context(index).split())>=2:
+            if not self.record and stable and now-ended>=self.max_wait and len(self.right_context(index).split())>=2:
                 return index+1,'confirmation_timeout'
         if final:return len(self.words),'stop'
         wait=self.pause_wait(text,language)
         if idle>=wait:return len(self.words),'pause'
+        if self.record and len(self.words)>=self.mode['maximum']:
+            # Unpunctuated speech must not pile up into one enormous caption.
+            for count in range(self.mode['maximum'],3,-1):
+                if self.safe_cut(count,language):return count,'limit'
+            return self.mode['maximum'],'limit'
         age=now-self.words[0].stamp
         hard=age>=self.mode['hard'] or len(self.words)>=self.mode['maximum']
         # With reversible body captions, readability no longer requires saving
@@ -189,6 +197,7 @@ class TextAssembler:
     """
     def __init__(self,mode='balanced'):
         self.mode=MODES.get(mode,MODES['balanced']);self.text='';self.start=0.;self.end=0.
+        self.record=mode=='record'
         self.language=None;self.next_check=float('inf')
         self.window_tail=False
         self.sequence=0
@@ -224,7 +233,7 @@ class TextAssembler:
             self.window_tail=bool(self.text) and window_limit
         if self.text:
             wait=self.mode['idle'] if complete_text(self.text,self.language) else self.mode['incomplete']
-            limited=len(self.text)>2400
+            limited=len(self.text)>(600 if self.record else 2400)
             if final or idle>=wait or limited:
                 output.append(self.event(self.text,self.start,self.end,'stop' if final else 'limit' if limited else 'pause'))
                 self.text=''

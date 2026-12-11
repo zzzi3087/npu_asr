@@ -174,7 +174,7 @@ class AudioWorker(QThread):
         if source is None and 'device' in options:
             source={'kind':'microphone','device':next((d['name'] for d in microphone_devices() if d['index']==options['device']),'')}
         source=normalize_audio_source(source,strict=True)
-        blocks = queue.Queue(maxsize=512)
+        blocks = queue.Queue(maxsize=2048)
         failure = []
         count = 0
 
@@ -196,7 +196,8 @@ class AudioWorker(QThread):
         confirmation={'confirmation_wait':options.get('confirmation_wait',3.)} if cls is Recognizer else {}
         legacy=options.get('legacy_segmentation',False)
         parakeet_only={'legacy_segmentation':legacy} if cls is Recognizer else {}
-        final_delivery={'final_delivery_enabled':options.get('final_delivery_enabled',True),
+        record=options.get('segmentation')=='record'
+        final_delivery={'final_delivery_enabled':False if record else options.get('final_delivery_enabled',True),
             'final_delivery_wait':4. if legacy else options.get('final_delivery_wait',6.),
             'final_delivery_words':options.get('final_delivery_words',35)}
         recognizer = cls(self.engine, self.emit, quiet=options['quiet'], interval=options['interval'],
@@ -242,8 +243,11 @@ class AudioWorker(QThread):
                     rms = float(np.sqrt(np.mean(mono**2)))
                     self.event.emit('level', min(100, int(rms*600)))
                     last_meter = time.monotonic()
-                # Drain pending audio first; preview work is coalesced, audio is retained.
-                if blocks.empty():
+                # Drain pending audio first; preview work is coalesced, audio is
+                # retained. A backlog must never starve finalisation: once the
+                # recogniser holds a full window it has to commit and reset.
+                window=getattr(recognizer,'hard_limit',0) or max(0,recognizer.engine.max_samples-16000)
+                if blocks.empty() or count%16==0 or recognizer.size>=window:
                     recognizer.poll()
             tail = np.concatenate([remainder, resampler.resample_chunk(np.zeros(0, np.float32), last=True)])
             for offset in range(0, len(tail), 512):

@@ -235,7 +235,8 @@ class SettingsDialog(QDialog):
         self.interval.setToolTip(tr('Parakeet：0.5/0.75 秒会自适应刷新，并在每句最多提前复核两次；其他档位按固定目标刷新。设置是期望节奏，不包含推理和云端翻译耗时，繁忙时会自动放慢。保存后下次收音生效。'))
         appearance.addRow(tr('目标预览间隔'),self.interval)
         self.segmentation=QComboBox()
-        for title,value in [(tr('均衡 · 标点与停顿'),'balanced'),(tr('整句优先 · 更少切分'),'sentence'),(tr('低延迟 · 更快提交'),'fast')]:
+        for title,value in [(tr('均衡 · 标点与停顿'),'balanced'),(tr('整句优先 · 更少切分'),'sentence'),(tr('低延迟 · 更快提交'),'fast'),
+                (tr('记录模式 · 只按完整句提交'),'record')]:
             self.segmentation.addItem(title,value)
         self.segmentation.setCurrentIndex(max(0,self.segmentation.findData(settings.get('segmentation','balanced'))))
         self.segmentation.setToolTip(tr('完整句子优先提交，未完成短语跨停顿拼接。整句优先保留更长上下文；低延迟更早确认停顿。保存后下次收音生效。'))

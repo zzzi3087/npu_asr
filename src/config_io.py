@@ -66,7 +66,7 @@ def validate_configuration(value):
     delivery_words=result['final_delivery_words']
     if type(delivery_words) is not int or not 1<=delivery_words<=500:
         raise ValueError(tr('正式字幕待提交词数阈值须为 1–500 的整数'))
-    if result['segmentation'] not in ('balanced','sentence','fast'):raise ValueError(tr('不支持的分句策略'))
+    if result['segmentation'] not in ('balanced','sentence','fast','record'):raise ValueError(tr('不支持的分句策略'))
     result['typography']=normalize_typography(result['typography'],strict=True)
     if result['asr_model'] not in {ident for _,ident in ASR_MODELS}:raise ValueError(tr('不支持的转录模型'))
     if result['feature_backend'] not in ('numpy','gpu'):raise ValueError(tr('不支持的音频特征计算设备'))
