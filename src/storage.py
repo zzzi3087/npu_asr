@@ -9,7 +9,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from theme import DEFAULT_COLORS,normalize_colors,normalize_theme
+from theme import DEFAULT_COLORS,migrate_colors,normalize_colors,normalize_theme
 from typography import default_typography,normalize_typography
 from audio_gain import DEFAULT_AGC,normalize_agc
 from domain_bias import default_domain_bias,normalize_domain_bias
@@ -53,7 +53,7 @@ def final_delivery_words(value=35):
 
 
 def default_settings():
-    return {'version': 3, 'main_layout_version':2, 'ui_language':'zh', 'legacy_segmentation': False, 'selected_profile': 'deepseek', 'translate': True, 'file_translate_default': True,
+    return {'version': 3, 'main_layout_version':2, 'ui_language':'zh', 'legacy_segmentation': False, 'show_uncertain_marks': False, 'selected_profile': 'deepseek', 'translate': True, 'file_translate_default': True,
         'show_source':True,'show_translation':True,'show_pending_source':False,'progressive_translation':True,'progressive_translation_limit':2,'progressive_translation_interval':1.,
         'close_to_tray':True,'minimize_to_tray':True,
         'asr_model':'parakeet','source_language':'auto','target_language':'简体中文','agc':dict(DEFAULT_AGC),'feature_backend':'numpy','domain_bias':default_domain_bias(),'desktop_captions':default_desktop_captions(),
@@ -81,7 +81,7 @@ def load_settings(directory=DATA):
     if path.exists():
         saved = json.loads(path.read_text('utf-8'))
         defaults.update({k: v for k, v in saved.items() if k in defaults})
-    defaults['colors']=normalize_colors(defaults.get('colors'))
+    defaults['colors']=normalize_colors(migrate_colors(defaults.get('colors')))
     defaults['theme']=normalize_theme(defaults.get('theme'))
     defaults['typography']=normalize_typography(defaults.get('typography'))
     if saved and saved.get('main_layout_version',1)<2:
@@ -163,6 +163,9 @@ class History:
             CREATE INDEX IF NOT EXISTS segment_session ON segments(session_id, seq);
             CREATE INDEX IF NOT EXISTS segment_pending ON segments(session_id,status,seq);
             CREATE INDEX IF NOT EXISTS session_date ON sessions(created_at DESC);
+            CREATE TABLE IF NOT EXISTS segment_backups (
+                id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
+                created_at TEXT NOT NULL, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS file_sessions (
                 session_id TEXT PRIMARY KEY REFERENCES sessions(id), created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS batch_runs (
@@ -222,6 +225,7 @@ class History:
             self.db.execute('DELETE FROM translation_batches WHERE session_id=?',(sid,))
             self.db.execute('DELETE FROM batch_runs WHERE session_id=?',(sid,))
             self.db.execute('DELETE FROM file_sessions WHERE session_id=?',(sid,))
+            self.db.execute('DELETE FROM segment_backups WHERE session_id=?',(sid,))
             self.db.execute('DELETE FROM segments WHERE session_id=?',(sid,))
             self.db.execute('DELETE FROM sessions WHERE id=?',(sid,))
 
@@ -240,6 +244,43 @@ class History:
     def update(self, ident, status, zh='', error=''):
         with self.db:
             self.db.execute('UPDATE segments SET status=?,zh=?,error=? WHERE id=?', (status,zh,error,ident))
+
+    def apply_merges(self,sid,groups):
+        """Replace each merged group with its first row and keep a backup."""
+        backup=[]
+        with self.db:
+            for group in groups:
+                rows=[dict(row) for row in group['rows']]
+                backup.append(rows)
+                first=rows[0];last=rows[-1]
+                self.db.execute('UPDATE segments SET en=?,start_ms=?,end_ms=?,zh=?,status=?,error=?,uncertain=? WHERE id=?',
+                    (group['text'],first['start_ms'],max(int(last['end_ms']),int(first['start_ms'])+200),
+                     '','queued','',int(bool(group.get('uncertain'))),first['id']))
+                for row in rows[1:]:
+                    self.db.execute('DELETE FROM segments WHERE id=?',(row['id'],))
+            if backup:
+                self.db.execute('INSERT INTO segment_backups (id,session_id,created_at,payload) VALUES (?,?,?,?)',
+                    (uuid.uuid4().hex,sid,utc_now(),json.dumps(backup,ensure_ascii=False)))
+        return backup
+
+    def latest_backup(self,sid):
+        row=self.db.execute('SELECT * FROM segment_backups WHERE session_id=? ORDER BY created_at DESC LIMIT 1',(sid,)).fetchone()
+        return dict(row) if row else None
+
+    def restore_backup(self,sid,backup_id):
+        """Put every original row back exactly as it was before the merge."""
+        row=self.db.execute('SELECT payload FROM segment_backups WHERE id=? AND session_id=?',(backup_id,sid)).fetchone()
+        if not row:return False
+        groups=json.loads(row['payload'])
+        with self.db:
+            for rows in groups:
+                self.db.execute('DELETE FROM segments WHERE id=?',(rows[0]['id'],))
+                for original in rows:
+                    columns=list(original)
+                    self.db.execute(f"INSERT INTO segments ({','.join(columns)}) VALUES ({','.join('?'*len(columns))})",
+                        [original[column] for column in columns])
+            self.db.execute('DELETE FROM segment_backups WHERE id=?',(backup_id,))
+        return True
 
     def translation_source(self,ident,profile):
         with self.db:

@@ -65,6 +65,7 @@ class CaptionFormatter:
         self.meta_font=make_font(self.t,'ui',max(10,self.t['ui_size']-2))
         self.show_source,self.show_translation=caption_visibility(settings)
         self.show_pending_source=settings.get('show_pending_source') is True
+        self.show_uncertain=settings.get('show_uncertain_marks') is True
 
     def insert_row(self,cursor,row,first=False,new_block=False):
         t=self.t
@@ -88,7 +89,7 @@ class CaptionFormatter:
         if row.get('timing')=='approximate':stamp='≈ '+stamp
         if row.get('provisional'):stamp+=tr(' · 临时译文 · 等待确认') if row['zh'] else tr(' · 临时字幕 · 等待确认')
         block(stamp,self.colors['subtitle_meta'],self.meta_font,bottom=t['meta_gap'])
-        if row['uncertain']:
+        if row['uncertain'] and self.show_uncertain:
             char=QTextCharFormat();char.setFont(self.meta_font);char.setForeground(QColor(self.colors['warning']))
             cursor.insertText(tr(' · 边界待核'),char)
         if source:block(source,self.colors['english'],self.fonts['english'],t['english_line'],

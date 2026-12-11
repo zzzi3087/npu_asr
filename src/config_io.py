@@ -48,7 +48,7 @@ def validate_configuration(value):
         if key!='interval':result[key]=int(number)
     for key in ('translate','topmost','quiet','show_source','show_translation','close_to_tray','minimize_to_tray',
         'progressive_translation','final_delivery_enabled','show_pending_source','file_translate_default',
-        'legacy_segmentation'):
+        'legacy_segmentation','show_uncertain_marks'):
         if type(result[key]) is not bool:raise ValueError(tr('布尔参数无效：')+key)
     if result['interval'] not in (.5,.75,1.,1.5,2.):raise ValueError(tr('预览间隔须为 0.5、0.75、1、1.5 或 2 秒'))
     if result['ui_language'] not in {code for code,_ in UI_LANGUAGES}:raise ValueError(tr('不支持的界面语言'))

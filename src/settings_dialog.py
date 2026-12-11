@@ -244,6 +244,10 @@ class SettingsDialog(QDialog):
         self.legacy_segmentation.setChecked(settings.get('legacy_segmentation') is True)
         self.legacy_segmentation.setToolTip(tr('恢复优化前的切分行为：句中停顿和尚未确认的句号会更早提交，强制提交等待回到 4 秒，字幕更碎。'))
         appearance.addRow(self.legacy_segmentation)
+        self.show_uncertain_marks=QCheckBox(tr('显示“边界待核”标记'))
+        self.show_uncertain_marks.setChecked(settings.get('show_uncertain_marks') is True)
+        self.show_uncertain_marks.setToolTip(tr('默认不显示；开启后在边界不可靠的字幕时间旁显示“边界待核”。'))
+        appearance.addRow(self.show_uncertain_marks)
         self.confirmation_wait=QDoubleSpinBox();self.confirmation_wait.setRange(.5,6.)
         self.confirmation_wait.setSingleStep(.5);self.confirmation_wait.setDecimals(1);self.confirmation_wait.setSuffix(tr(' 秒'))
         self.confirmation_wait.setValue(settings.get('confirmation_wait',3.))
@@ -528,6 +532,7 @@ class SettingsDialog(QDialog):
             opacity=self.opacity.value(),topmost=self.topmost.isChecked(),quiet=self.quiet.isChecked(),
             interval=self.interval.currentData(),segmentation=self.segmentation.currentData(),
             legacy_segmentation=self.legacy_segmentation.isChecked(),
+            show_uncertain_marks=self.show_uncertain_marks.isChecked(),
             confirmation_wait=self.confirmation_wait.value(),
             final_delivery_enabled=self.final_delivery.isChecked(),
             final_delivery_wait=self.final_delivery_wait.value(),
@@ -563,6 +568,7 @@ class SettingsDialog(QDialog):
         self.interval.setCurrentIndex(max(0,self.interval.findData(settings['interval'])))
         self.segmentation.setCurrentIndex(self.segmentation.findData(settings['segmentation']))
         self.legacy_segmentation.setChecked(settings.get('legacy_segmentation') is True)
+        self.show_uncertain_marks.setChecked(settings.get('show_uncertain_marks') is True)
         self.confirmation_wait.setValue(settings.get('confirmation_wait',3.))
         self.final_delivery.setChecked(final_delivery_enabled(settings.get('final_delivery_enabled',True)))
         self.final_delivery_wait.setValue(final_delivery_wait(settings.get('final_delivery_wait',4.)))

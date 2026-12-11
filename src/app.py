@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QFrame,QLabel,QP
     QVBoxLayout,QHBoxLayout,QComboBox,QLineEdit,QListWidget,QListWidgetItem,QTextBrowser,
     QProgressBar,QSplitter,QMenu,QFileDialog,QMessageBox,QInputDialog,QSizePolicy,QCheckBox)
 from storage import DATA,History,load_settings,save_settings,export_session,cue_time
+from resegmentation import merge_groups
+from resegment_dialog import ResegmentDialog
 from translation import Translator,get_key,validate_profile,reasoning_capability
 from file_batch_translation import FileBatchTranslator,plan_batches,job_from_record
 from file_review_dialog import FileReviewDialog
@@ -200,6 +202,16 @@ class Window(QMainWindow):
         self.retry_button.setObjectName('quietButton')
         self.retry_button.clicked.connect(self.retry_current)
         side.addWidget(self.retry_button)
+        self.resegment_button=QPushButton(tr('重新分句'))
+        self.resegment_button.setObjectName('quietButton')
+        self.resegment_button.setToolTip(tr('把被错误切开的相邻字幕合并为一句，并只重新翻译这些句子'))
+        self.resegment_button.clicked.connect(self.open_resegment)
+        side.addWidget(self.resegment_button)
+        self.undo_resegment_button=QPushButton(tr('撤销重新分句'))
+        self.undo_resegment_button.setObjectName('quietButton')
+        self.undo_resegment_button.setToolTip(tr('恢复最近一次重新分句之前的原始分段和译文'))
+        self.undo_resegment_button.clicked.connect(self.undo_resegment)
+        side.addWidget(self.undo_resegment_button)
         split.addWidget(sidebar)
         content=QWidget()
         main=QVBoxLayout(content)
@@ -1690,6 +1702,43 @@ class Window(QMainWindow):
         started=self.start_file_translation(self.view_session,retry_failed=True)
         self.render()
         if started:self.notify(tr('已提交上下文分批补译；当前目标语言的已完成译文会保留'))
+
+    def resegment_busy(self,sid):
+        run=self.history.batch_run(sid)
+        return bool(run) and run['run_id'] in self.batch_active_runs
+
+    def open_resegment(self):
+        sid=self.view_session
+        if not sid:
+            self.notify(tr('请先选择一条历史记录'));return
+        session=self.history.session(sid)
+        if not session or not session.get('ended_at'):
+            self.notify(tr('请先结束当前转录，再重新分句'));return
+        if self.resegment_busy(sid):
+            self.notify(tr('该会话正在翻译，请等待完成后再重新分句'));return
+        rows=self.history.rows(sid)
+        groups=merge_groups(rows,rows[0].get('source_language') or 'auto') if rows else []
+        if not groups:
+            self.notify(tr('当前会话没有可合并的字幕'));return
+        if ResegmentDialog(groups,self).exec()!=ResegmentDialog.DialogCode.Accepted:return
+        self.history.apply_merges(sid,groups)
+        self._caption_key=None;self.render_now()
+        if self.settings['translate']:
+            self.start_file_translation(sid)
+            self.notify(tr('已合并 {0} 处字幕并提交重新翻译，可撤销').format(len(groups)))
+        else:
+            self.notify(tr('已合并 {0} 处字幕，可撤销').format(len(groups)))
+
+    def undo_resegment(self):
+        sid=self.view_session
+        backup=self.history.latest_backup(sid) if sid else None
+        if not backup:
+            self.notify(tr('当前会话没有可撤销的重新分句'));return
+        if self.resegment_busy(sid):
+            self.notify(tr('该会话正在翻译，请等待完成后再撤销'));return
+        if not self.history.restore_backup(sid,backup['id']):return
+        self._caption_key=None;self.render_now()
+        self.notify(tr('已恢复重新分句前的分段'))
 
     def open_settings(self,*_,page=None):
         if self._in_tray:self.restore_from_tray()

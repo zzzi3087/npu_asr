@@ -43,45 +43,54 @@ COLOR_ROLES = [
 # neutral reading surfaces, restrained translated text, and a distinct action color.
 PALETTE_VALUES={
     # role                 Mist       Ink        Paper      Stone
-    'window_bg':          ('#f4f5f7','#181b20','#f4f0e9','#211f1d'),
-    'sidebar_bg':         ('#eceef2','#14171b','#eae4da','#1b1917'),
-    'panel_bg':           ('#fafbfc','#22262d','#fbf7f0','#2b2824'),
-    'subtitle_bg':        ('#fafbfc','#1c2026','#fbf7f0','#25221f'),
-    'preview_bg':         ('#e9edf3','#242a33','#eee7dc','#302b26'),
-    'input_bg':           ('#ffffff','#1a1e24','#fffaf3','#211e1b'),
-    'menu_bg':            ('#fafbfc','#242830','#fbf7f0','#2b2824'),
-    'text':               ('#303945','#d6dce5','#403b35','#e0d7ce'),
-    'heading':            ('#202833','#edf1f7','#292621','#f3eae0'),
-    'muted':              ('#626d7b','#9ca7b7','#6d6459','#b0a396'),
-    'disabled_text':      ('#87909b','#687383','#978c7e','#7f7369'),
-    'english':            ('#202833','#edf1f7','#292621','#f3eae0'),
-    'chinese':            ('#476584','#a4bddc','#79583d','#d3b99b'),
-    'preview_text':       ('#52647b','#b0bfd3','#6e5c49','#c6b4a2'),
-    'subtitle_meta':      ('#647182','#99a4b4','#7b6d5d','#aa9b8c'),
-    'warning':            ('#966015','#e9bf7a','#915523','#e8b57e'),
-    'accent':             ('#355f98','#9bbbe8','#985737','#dfb18b'),
-    'accent_hover':       ('#294d80','#bad0ef','#7e442a','#ecc6a5'),
-    'accent_text':        ('#ffffff','#18263a','#ffffff','#302319'),
-    'accent_bg':          ('#e3ecea','#22332f','#e4e9de','#2c3529'),
-    'success':            ('#2e685a','#9bc9b5','#4d6947','#b4c7a4'),
-    'button_bg':          ('#f9fafc','#272d36','#faf6ef','#302b26'),
-    'hover_bg':           ('#e2e7ef','#323c4b','#e8ddce','#40362d'),
-    'disabled_bg':        ('#e9edf1','#22272e','#eae3d9','#2b2622'),
-    'selected_bg':        ('#dce5f2','#2b3b53','#ebdccb','#493829'),
-    'selected_text':      ('#2c4567','#dce8fa','#65442e','#f2dfcc'),
-    'border':             ('#d6dce4','#353c47','#dcd2c5','#443c34'),
-    'border_hover':       ('#8c9cb2','#75869d','#a68d76','#99816b'),
-    'scrollbar':          ('#a3afbf','#566375','#b9a792','#716151'),
-    'track':              ('#dfe5ed','#343e4e','#e3d8c9','#46392d'),
-    'tooltip_bg':         ('#303945','#353f4d','#403b35','#433a31'),
-    'tooltip_text':       ('#fafbfc','#edf1f7','#fbf7f0','#f3eae0'),
+    'window_bg':('#f4f5f7','#0d0d0e','#f4f0e9','#211f1d'),
+    'sidebar_bg':('#eceef2','#111112','#eae4da','#1b1917'),
+    'panel_bg':('#fafbfc','#18181a','#fbf7f0','#2b2824'),
+    'subtitle_bg':('#fafbfc','#0f0f10','#fbf7f0','#25221f'),
+    'preview_bg':('#e9edf3','#1b1b1d','#eee7dc','#302b26'),
+    'input_bg':('#ffffff','#1d1d1f','#fffaf3','#211e1b'),
+    'menu_bg':('#fafbfc','#1c1c1e','#fbf7f0','#2b2824'),
+    'text':('#303945','#e8e8ea','#403b35','#e0d7ce'),
+    'heading':('#202833','#ffffff','#292621','#f3eae0'),
+    'muted':('#626d7b','#a0a0a4','#6d6459','#b0a396'),
+    'disabled_text':('#87909b','#6a6a6e','#978c7e','#7f7369'),
+    'english':('#202833','#f5f5f7','#292621','#f3eae0'),
+    'chinese':('#476584','#f0c987','#79583d','#d3b99b'),
+    'preview_text':('#52647b','#b0b0b4','#6e5c49','#c6b4a2'),
+    'subtitle_meta':('#647182','#8a8a8e','#7b6d5d','#aa9b8c'),
+    'warning':('#966015','#e6a93c','#915523','#e8b57e'),
+    'accent':('#355f98','#e08a3c','#985737','#dfb18b'),
+    'accent_hover':('#294d80','#f0a45a','#7e442a','#ecc6a5'),
+    'accent_text':('#ffffff','#1c1206','#ffffff','#302319'),
+    'accent_bg':('#e3ecea','#2b1f10','#e4e9de','#2c3529'),
+    'success':('#2e685a','#8fd0a0','#4d6947','#b4c7a4'),
+    'button_bg':('#f9fafc','#222224','#faf6ef','#302b26'),
+    'hover_bg':('#e2e7ef','#2d2d30','#e8ddce','#40362d'),
+    'disabled_bg':('#e9edf1','#1a1a1c','#eae3d9','#2b2622'),
+    'selected_bg':('#dce5f2','#333336','#ebdccb','#493829'),
+    'selected_text':('#2c4567','#ffffff','#65442e','#f2dfcc'),
+    'border':('#d6dce4','#2e2e31','#dcd2c5','#443c34'),
+    'border_hover':('#8c9cb2','#4d4d51','#a68d76','#99816b'),
+    'scrollbar':('#a3afbf','#424246','#b9a792','#716151'),
+    'track':('#dfe5ed','#28282b','#e3d8c9','#46392d'),
+    'tooltip_bg':('#303945','#242427','#403b35','#433a31'),
+    'tooltip_text':('#fafbfc','#f2f2f4','#fbf7f0','#f3eae0'),
 }
 PRESET_NAMES=('雾白','墨夜','米纸','暖岩')
 PRESETS={name:{key:values[index] for key,values in PALETTE_VALUES.items()}
     for index,name in enumerate(PRESET_NAMES)}
-THEME_FAMILIES={'neutral':(tr('中性灰蓝'),'雾白','墨夜'),'warm':(tr('柔和暖色'),'米纸','暖岩')}
-PRESET_DESCRIPTIONS=(tr('浅灰 · 雾蓝'),tr('石墨 · 灰蓝'),tr('米白 · 棕褐'),tr('暖灰 · 琥珀'))
+THEME_FAMILIES={'neutral':(tr('中性黑白'),'雾白','墨夜'),'warm':(tr('柔和暖色'),'米纸','暖岩')}
+PRESET_DESCRIPTIONS=(tr('浅灰 · 雾蓝'),tr('纯黑 · 中性灰'),tr('米白 · 棕褐'),tr('暖灰 · 琥珀'))
 DEFAULT_COLORS=PRESETS['雾白']
+# The retired blue-tinted dark palette, kept only to migrate saved settings.
+LEGACY_INK={'window_bg': '#181b20', 'sidebar_bg': '#14171b', 'panel_bg': '#22262d', 'subtitle_bg': '#1c2026', 'preview_bg': '#242a33', 'input_bg': '#1a1e24', 'menu_bg': '#242830', 'text': '#d6dce5', 'heading': '#edf1f7', 'muted': '#9ca7b7', 'disabled_text': '#687383', 'english': '#edf1f7', 'chinese': '#a4bddc', 'preview_text': '#b0bfd3', 'subtitle_meta': '#99a4b4', 'warning': '#e9bf7a', 'accent': '#9bbbe8', 'accent_hover': '#bad0ef', 'accent_text': '#18263a', 'accent_bg': '#22332f', 'success': '#9bc9b5', 'button_bg': '#272d36', 'hover_bg': '#323c4b', 'disabled_bg': '#22272e', 'selected_bg': '#2b3b53', 'selected_text': '#dce8fa', 'border': '#353c47', 'border_hover': '#75869d', 'scrollbar': '#566375', 'track': '#343e4e', 'tooltip_bg': '#353f4d', 'tooltip_text': '#edf1f7'}
+
+
+def migrate_colors(colors):
+    """Swap the retired blue-tinted dark palette for the neutral one."""
+    if isinstance(colors,dict) and all(colors.get(key)==value for key,value in LEGACY_INK.items()):
+        return dict(PRESETS['墨夜'])
+    return colors
 COLOR_ROLES=[(group,key,label,DEFAULT_COLORS[key]) for group,key,label,_ in COLOR_ROLES]
 
 
