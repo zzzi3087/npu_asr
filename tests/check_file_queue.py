@@ -134,6 +134,13 @@ try:
     assert third_boxes[1].isChecked() and not third_boxes[2].isChecked()
     third_boxes[1].setChecked(False);third_boxes[2].setChecked(True)
     assert not third_job['options']['normalize'] and third_job['options']['highpass']
+    # A real click must reach the checkbox; the holder may not swallow it.
+    for box in third_boxes:
+        QTest.mouseClick(box,Qt.MouseButton.LeftButton,pos=box.rect().center());settle()
+    assert third_job['options']['normalize'] and not third_job['options']['highpass']
+    assert [box.isChecked() for box in third_boxes]==[third_job['options']['translate'],
+        third_job['options']['normalize'],third_job['options']['highpass']]
+    third_boxes[1].setChecked(False);third_boxes[2].setChecked(True)
     third_combo.setCurrentIndex(third_combo.findData('parakeet'))
     assert third_job['options']['asr_model']=='parakeet' and third_job['options']['source_language']=='auto'
     assert d.items[third_job['id']][2].currentData()=='parakeet'

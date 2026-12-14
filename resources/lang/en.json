@@ -97,8 +97,6 @@
  "”？当前画面颜色仍会保留。": "”? The colors currently shown will be kept.",
  "▶  显示历史列表": "▶  Show history list",
  "◀  收起": "◀  Collapse",
- "●  NPU 就绪": "●  NPU ready",
- "●  NPU 识别中": "●  NPU recognizing",
  "●  正在收音": "●  Capturing",
  "⚠ 无法读取思考能力；自动模式不会静默降级。": "⚠ Could not read the reasoning capability; auto mode will not silently downgrade.",
  "、": ", ",
@@ -970,5 +968,7 @@
  "默认不显示；开启后在边界不可靠的字幕时间旁显示“边界待核”。": "Hidden by default; when enabled, captions with an unreliable boundary show “boundary to verify” next to their time.",
  "纯黑 · 中性灰": "Pure black · neutral gray",
  "中性黑白": "Neutral black and white",
- "记录模式 · 只按完整句提交": "Record mode · commit complete sentences only"
+ "记录模式 · 只按完整句提交": "Record mode · commit complete sentences only",
+ "NPU 就绪": "NPU ready",
+ "NPU 识别中": "NPU transcribing"
 }

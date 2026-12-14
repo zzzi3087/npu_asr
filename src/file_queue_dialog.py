@@ -4,7 +4,7 @@ from PySide6.QtCore import Qt,Signal
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QTreeWidget,
     QTreeWidgetItem,QProgressBar,QCheckBox,QFileDialog,QHeaderView,QComboBox,QWidget)
 from file_queue import LABELS,FINISHED,FILE_MODELS,ACTIVE,option_snapshot
-from languages import LANGUAGES,supported_language
+from languages import LANGUAGES,supported_language,source_languages
 
 OPTION_COLUMNS=(('translate',True,tr('转录后翻译'),tr('转录后翻译：勾选后在转录完成时自动翻译；未勾选也可之后手动补译。取消勾选会停止本文件的在途翻译，保留已完成译文。')),
     ('normalize',True,tr('自动调整响度'),tr('自动调整响度：普通音频使用峰值保护的恒定增益；极轻人声夹杂高峰值时，改用轻度降噪、动态增益及响度标准化，目标约 −16 LUFS。只处理临时副本，下次转录时生效。')),
@@ -38,7 +38,7 @@ class FileQueueDialog(QDialog):
         for name,ident in FILE_MODELS:self.model_combo.addItem(tr(name),ident)
         asr.addWidget(self.model_combo,2);asr.addWidget(QLabel(tr('新文件默认语言')))
         self.language_combo=QComboBox();self.language_combo.setAccessibleName(tr('本地文件转录语言'))
-        for ident,name,_ in LANGUAGES:self.language_combo.addItem(tr(name),ident)
+        self.fill_languages(self.queue.asr_options['asr_model'],self.queue.asr_options['source_language'])
         asr.addWidget(self.language_combo,1);layout.addLayout(asr)
         self.sync_asr_options()
         self.model_combo.currentIndexChanged.connect(self.change_asr_options)
@@ -89,15 +89,23 @@ class FileQueueDialog(QDialog):
     def showEvent(self,event):
         super().showEvent(event);self.refresh()
 
+    def fill_languages(self,model,language):
+        """Offer only the languages the selected model can transcribe."""
+        self.language_combo.blockSignals(True)
+        self.language_combo.clear()
+        for ident,name,_ in source_languages(model):self.language_combo.addItem(tr(name),ident)
+        index=self.language_combo.findData(language)
+        self.language_combo.setCurrentIndex(index if index>=0 else 0)
+        self.language_combo.blockSignals(False)
+
     def sync_asr_options(self):
         key=(self.queue.asr_options['asr_model'],self.queue.asr_options['source_language'])
-        if getattr(self,'_asr_key',None)==key and (self.model_combo.currentData(),self.language_combo.currentData())==key:return
-        for control,field in ((self.model_combo,'asr_model'),(self.language_combo,'source_language')):
-            control.blockSignals(True);control.setCurrentIndex(control.findData(self.queue.asr_options[field]));control.blockSignals(False)
-        model=self.queue.asr_options['asr_model']
-        for index in range(self.language_combo.count()):
-            self.language_combo.model().item(index).setEnabled(supported_language(model,self.language_combo.itemData(index)))
+        if getattr(self,'_asr_key',None)==key:return
         self._asr_key=key
+        self.model_combo.blockSignals(True)
+        self.model_combo.setCurrentIndex(self.model_combo.findData(key[0]))
+        self.model_combo.blockSignals(False)
+        self.fill_languages(*key)
 
     def change_asr_options(self):
         model=self.model_combo.currentData();language=self.language_combo.currentData()
@@ -141,8 +149,10 @@ class FileQueueDialog(QDialog):
         self.sync_asr_options()
         colors=self.window.colors
         dim_combo=f'QComboBox:disabled{{color:{colors["disabled_text"]};background:{colors["disabled_bg"]};border-color:{colors["border"]};}}'
+        # A locked box must still read as checked: the muted fill stays visible
+        # on the neutral dark surfaces where disabled_text would disappear.
         dim_box=(f'QCheckBox::indicator:disabled{{background:{colors["input_bg"]};border-color:{colors["border"]};}}'
-            f'QCheckBox::indicator:checked:disabled{{background:{colors["disabled_text"]};border-color:{colors["disabled_text"]};}}')
+            f'QCheckBox::indicator:checked:disabled{{background:{colors["muted"]};border-color:{colors["muted"]};}}')
         selected=self.selected();ids=[job['id'] for job in self.queue.jobs]
         if list(self.items)!=ids:
             self.tree.blockSignals(True);self.tree.clear();self.items={}
@@ -151,8 +161,10 @@ class FileQueueDialog(QDialog):
                 boxes=[]
                 for column,(key,default,label,tip) in enumerate(OPTION_COLUMNS,start=1):
                     box=QCheckBox();box.setToolTip(tip);box.setAccessibleName(label+' · '+job['name'])
-                    holder=QWidget();holder.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-                    holder.setStyleSheet('background:transparent;')
+                    # The holder must stay mouse-transparent for the checkbox to
+                    # receive clicks; a press on its empty area selects the row.
+                    holder=QWidget();holder.setStyleSheet('background:transparent;')
+                    holder.mousePressEvent=lambda event,item=item:self.tree.setCurrentItem(item)
                     row=QHBoxLayout(holder);row.setContentsMargins(0,0,0,0);row.setSpacing(0);row.addWidget(box,0,Qt.AlignmentFlag.AlignCenter)
                     box.toggled.connect(lambda checked,ident=job['id'],column=column:self.change_file_option(ident,column,checked))
                     self.tree.setItemWidget(item,column,holder);boxes.append(box)

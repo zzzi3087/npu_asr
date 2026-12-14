@@ -97,8 +97,6 @@
  "”？当前画面颜色仍会保留。": "“ löschen? Die aktuellen Bildschirmfarben bleiben erhalten.",
  "▶  显示历史列表": "▶  Verlauf anzeigen",
  "◀  收起": "◀  Einklappen",
- "●  NPU 就绪": "●  NPU bereit",
- "●  NPU 识别中": "●  NPU erkennt",
  "●  正在收音": "●  Aufnahme läuft",
  "⚠ 无法读取思考能力；自动模式不会静默降级。": "⚠ Die Denkfähigkeit konnte nicht gelesen werden; der automatische Modus weicht nicht stillschweigend aus.",
  "、": ", ",
@@ -970,5 +968,7 @@
  "默认不显示；开启后在边界不可靠的字幕时间旁显示“边界待核”。": "Standardmäßig ausgeblendet; aktiviert zeigt die Zeit von Untertiteln mit unsicherer Grenze „Grenze prüfen“.",
  "纯黑 · 中性灰": "Tiefschwarz · Neutralgrau",
  "中性黑白": "Neutral Schwarz-Weiß",
- "记录模式 · 只按完整句提交": "Aufnahmemodus · nur vollständige Sätze übernehmen"
+ "记录模式 · 只按完整句提交": "Aufnahmemodus · nur vollständige Sätze übernehmen",
+ "NPU 就绪": "NPU bereit",
+ "NPU 识别中": "NPU transkribiert"
 }

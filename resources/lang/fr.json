@@ -97,8 +97,6 @@
  "”？当前画面颜色仍会保留。": " » ? Les couleurs actuellement affichées seront conservées.",
  "▶  显示历史列表": "▶  Afficher la liste d'historique",
  "◀  收起": "◀  Réduire",
- "●  NPU 就绪": "●  NPU prêt",
- "●  NPU 识别中": "●  Reconnaissance NPU en cours",
  "●  正在收音": "●  Capture en cours",
  "⚠ 无法读取思考能力；自动模式不会静默降级。": "⚠ Impossible de lire la capacité de réflexion ; le mode automatique ne basculera pas silencieusement en mode dégradé.",
  "、": ", ",
@@ -970,5 +968,7 @@
  "默认不显示；开启后在边界不可靠的字幕时间旁显示“边界待核”。": "Masqué par défaut ; activé, les sous-titres à limite incertaine affichent « limite à vérifier » à côté de l’heure.",
  "纯黑 · 中性灰": "Noir pur · gris neutre",
  "中性黑白": "Noir et blanc neutres",
- "记录模式 · 只按完整句提交": "Mode enregistrement · ne valider que les phrases complètes"
+ "记录模式 · 只按完整句提交": "Mode enregistrement · ne valider que les phrases complètes",
+ "NPU 就绪": "NPU prêt",
+ "NPU 识别中": "NPU en transcription"
 }

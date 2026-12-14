@@ -1021,7 +1021,7 @@ class Window(QMainWindow):
             if not self.closing and not self.worker.file_cancel.is_set():
                 self.state.setText(tr(FILE_LABELS.get(value['stage'],'处理中'))+tr(' · {0:.0f}% · ').format(value['percent'])+job['name'])
                 self.meter.setValue(round(value['percent']))
-                self.badge.setText(tr('●  NPU 识别中') if value['stage']=='transcribing' else tr('文件处理中'))
+                self.badge.setText(tr('NPU 识别中') if value['stage']=='transcribing' else tr('文件处理中'))
             self.update_partial()
         elif kind=='analysis':self.file_queue.update(ident,kind,value)
         elif kind=='done':
@@ -1031,7 +1031,7 @@ class Window(QMainWindow):
             if not self.closing:
                 self.state.setText(tr(FILE_LABELS.get(value['status'],'文件任务已结束'))+' · '+job['name'])
                 self.state.setToolTip(tr(value.get('error','')))
-                self.badge.setText(tr('●  NPU 就绪') if self.worker.engine_key else tr('需重新加载模型'))
+                self.badge.setText(tr('NPU 就绪') if self.worker.engine_key else tr('需重新加载模型'))
                 self.file_queue.set_available(self.ready and not self.capturing)
             if value['status']=='completed' and sid:
                 if self.settings['translate'] and job['options'].get('translate',True):
@@ -1101,7 +1101,7 @@ class Window(QMainWindow):
             self.state.setText(value)
         elif kind=='ready':
             self.ready=True
-            self.badge.setText(tr('●  NPU 就绪'))
+            self.badge.setText(tr('NPU 就绪'))
             self.state.setText(tr('准备就绪'))
             self.state.setToolTip('')
             self.partial.setText(tr('点击开始收音。'))
@@ -1121,7 +1121,7 @@ class Window(QMainWindow):
         elif kind=='listening':
             self.state.setText(tr('●  正在收音'))
             self.state.setToolTip('')
-            self.badge.setText(tr('●  NPU 识别中'))
+            self.badge.setText(tr('NPU 识别中'))
             self.partial.setText(tr('正在聆听…'))
         elif kind=='level':
             if not self._in_tray:self.meter.setValue(value)
@@ -1159,7 +1159,7 @@ class Window(QMainWindow):
             self.meter.setValue(0)
             self.last_partial=''
             if not self.state.text().startswith((tr('错误'),tr('下载已取消'))):self.state.setText(tr('已停止'))
-            self.badge.setText(tr('●  NPU 就绪') if not self.worker or self.worker.engine_key else tr('需重新加载模型'))
+            self.badge.setText(tr('NPU 就绪') if not self.worker or self.worker.engine_key else tr('需重新加载模型'))
             self.refresh_sessions()
             self.render()
             self.file_queue.set_available(bool(self.worker) and self.ready and not self.closing)
