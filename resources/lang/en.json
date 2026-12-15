@@ -586,7 +586,6 @@
  "界面文字的语言；保存后重新启动程序生效。": "The language of the interface text; it takes effect after you save and restart the app.",
  "界面模块间距": "Interface module spacing",
  "界面语言": "Interface language",
- "界面语言已更改，重新启动程序后生效": "The interface language has changed; it takes effect after you restart the app",
  "留空保留本机已有密钥；新服务请填写密钥": "Leave blank to keep the key already stored on this machine; enter a key for a new service",
  "目标 0.5 秒 · 自适应": "Target 0.5 s · adaptive",
  "目标 0.75 秒 · 自适应": "Target 0.75 s · adaptive",
@@ -970,5 +969,8 @@
  "中性黑白": "Neutral black and white",
  "记录模式 · 只按完整句提交": "Record mode · commit complete sentences only",
  "NPU 就绪": "NPU ready",
- "NPU 识别中": "NPU transcribing"
+ "NPU 识别中": "NPU transcribing",
+ "界面语言已更改": "Interface language changed",
+ "界面语言已更改，完全退出程序后重新启动生效": "Interface language changed. Quit the app completely and start it again to apply it.",
+ "界面语言已更改，需要重新启动程序才能生效。现在重启吗？": "Interface language changed. A restart is required to apply it. Restart now?"
 }

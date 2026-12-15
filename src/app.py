@@ -8,6 +8,7 @@ os.environ.setdefault('OMP_WAIT_POLICY','PASSIVE')
 import html
 import json
 import queue
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -229,10 +230,7 @@ class Window(QMainWindow):
         self.state=QLabel(tr('正在准备 NPU…'))
         self.state.setObjectName('eyebrow')
         self.state.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Preferred)
-        self.state.setWordWrap(True)
-        self.state.setMinimumWidth(150)
         title_column.addWidget(self.sidebar_restore,0,Qt.AlignmentFlag.AlignLeft)
-        title_column.addWidget(self.state)
         self.asr_selection=QWidget();self.asr_selection.setObjectName('liveAsrSelection')
         selection_layout=QHBoxLayout(self.asr_selection)
         selection_layout.setContentsMargins(0,0,0,0);selection_layout.setSpacing(8)
@@ -300,10 +298,8 @@ class Window(QMainWindow):
         self.translation_target.lineEdit().editingFinished.connect(self.change_translation_controls)
         status_widget=QWidget()
         top=QHBoxLayout(status_widget);top.setContentsMargins(0,0,0,0);top.setSpacing(8)
-        top.addWidget(self.badge)
         self.segment_count=QLabel('')
         self.segment_count.setObjectName('muted')
-        top.addWidget(self.segment_count)
         self.start=QPushButton(tr('开始收音'))
         self.start.setObjectName('primary')
         self.start.setMinimumWidth(112)
@@ -368,6 +364,7 @@ class Window(QMainWindow):
         bottom_layout.addWidget(preview)
         self.footer=QFrame();self.footer.setObjectName('workspaceFooter')
         footer=QHBoxLayout(self.footer);footer.setContentsMargins(0,0,0,0);footer.setSpacing(8)
+        footer.addWidget(self.state)
         self.provider_label=QLabel()
         self.provider_label.setObjectName('muted')
         self.provider_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
@@ -380,6 +377,7 @@ class Window(QMainWindow):
         self.diagnostics=QLabel('')
         self.diagnostics.setObjectName('muted')
         footer.addWidget(self.diagnostics)
+        footer.addWidget(self.segment_count)
         self.subtitle=QLabel(tr('本地 NPU 转录，云端多语言翻译'))
         self.subtitle.setObjectName('muted')
         self.subtitle.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
@@ -879,6 +877,17 @@ class Window(QMainWindow):
             self.request_quit();return {'closing':True}
         raise ValueError(tr('未知命令：')+command)
 
+    def set_state(self,text):
+        """Ready needs no label; every other message sits in the footer."""
+        self.state.setText(text)
+        self.state.setVisible(text!=tr('准备就绪'))
+
+    def restart_application(self):
+        """Relaunch once the single-instance lock has been released."""
+        program=sys.executable if getattr(sys,'frozen',False) else f'"{sys.executable}" "{sys.argv[0]}"'
+        subprocess.Popen(f'timeout /t 3 /nobreak >nul && start "" {program}',shell=True)
+        self.request_quit()
+
     def set_sidebar_visible(self,visible):
         self.sidebar_frame.setVisible(bool(visible));self.sidebar_restore.setVisible(not visible)
 
@@ -989,7 +998,7 @@ class Window(QMainWindow):
         self.current_session=self.view_session=sid;self.row_limit=100;self.last_partial=''
         self.start.setText(tr('取消文件转录'));self.start.setEnabled(True)
         self.new_button.setText(tr('返回文件字幕'));self.refresh_source_summary()
-        self.state.setText(tr('准备 NPU · ')+job['name']);self.badge.setText(tr('文件处理中'))
+        self.set_state(tr('准备 NPU · ')+job['name']);self.badge.setText(tr('文件处理中'))
         self.worker.file_cancel.clear();self.worker.download_cancel.clear()
         self.worker.commands.put(('file',{'id':job['id'],'path':job['path'],'options':dict(job['options'])}))
         self.refresh_sessions();self.render();self.sync_tray()
@@ -997,7 +1006,7 @@ class Window(QMainWindow):
     def cancel_file(self):
         if not self.worker or not self.file_queue.active:return
         self.worker.file_cancel.set();self.worker.download_cancel.set()
-        self.start.setEnabled(False);self.state.setText(tr('正在取消文件任务，等待当前 NPU 推理结束…'))
+        self.start.setEnabled(False);self.set_state(tr('正在取消文件任务，等待当前 NPU 推理结束…'))
         self.sync_tray()
 
     def on_file_event(self,event):
@@ -1019,7 +1028,7 @@ class Window(QMainWindow):
         elif kind=='progress':
             self.file_queue.update(ident,kind,value)
             if not self.closing and not self.worker.file_cancel.is_set():
-                self.state.setText(tr(FILE_LABELS.get(value['stage'],'处理中'))+tr(' · {0:.0f}% · ').format(value['percent'])+job['name'])
+                self.set_state(tr(FILE_LABELS.get(value['stage'],'处理中'))+tr(' · {0:.0f}% · ').format(value['percent'])+job['name'])
                 self.meter.setValue(round(value['percent']))
                 self.badge.setText(tr('NPU 识别中') if value['stage']=='transcribing' else tr('文件处理中'))
             self.update_partial()
@@ -1029,7 +1038,7 @@ class Window(QMainWindow):
             self.last_partial='';self.start.setText(tr('开始收音'));self.start.setEnabled(self.ready and not self.closing)
             self.new_button.setText(tr('＋  新建字幕'));self.meter.setValue(0);self.refresh_source_summary()
             if not self.closing:
-                self.state.setText(tr(FILE_LABELS.get(value['status'],'文件任务已结束'))+' · '+job['name'])
+                self.set_state(tr(FILE_LABELS.get(value['status'],'文件任务已结束'))+' · '+job['name'])
                 self.state.setToolTip(tr(value.get('error','')))
                 self.badge.setText(tr('NPU 就绪') if self.worker.engine_key else tr('需重新加载模型'))
                 self.file_queue.set_available(self.ready and not self.capturing)
@@ -1047,11 +1056,11 @@ class Window(QMainWindow):
             self.cancel_file();return
         if self.downloading:
             self.worker.download_cancel.set();self.autostart=False;self.start.setEnabled(False)
-            self.state.setText(tr('正在取消下载…'));return
+            self.set_state(tr('正在取消下载…'));return
         if self.capturing:
             self.worker.stop_capture.set()
             self.start.setEnabled(False)
-            self.state.setText(tr('正在处理末尾音频…'))
+            self.set_state(tr('正在处理末尾音频…'))
             return
         if not self.ready:return
         sid=uuid.uuid4().hex
@@ -1086,7 +1095,7 @@ class Window(QMainWindow):
             self.downloading=True;self.start.setText(tr('取消下载'));self.start.setEnabled(True)
             total=max(1,value['total']);percent=min(100,int(value['completed']*100/total))
             verb=tr('校验') if value['stage'] in ('verify','verified') else tr('下载')
-            self.state.setText(f'{verb} {value["model"]} · {percent}%')
+            self.set_state(f'{verb} {value["model"]} · {percent}%')
             self.state.setToolTip(value['file'])
             self.meter.setValue(percent)
             self.diagnostics.setText(tr('模型 {0:.1f} / {1:.1f} MB').format(value["completed"]/1048576, total/1048576))
@@ -1096,30 +1105,30 @@ class Window(QMainWindow):
             self.start.setEnabled((self.ready or bool(self.file_queue.active)) and not self.closing)
             self.diagnostics.clear()
         elif kind=='download_cancelled':
-            self.downloading=False;self.state.setText(tr('下载已取消 · 下次可继续'));self.notify(str(value))
+            self.downloading=False;self.set_state(tr('下载已取消 · 下次可继续'));self.notify(str(value))
         elif kind=='status':
-            self.state.setText(value)
+            self.set_state(value)
         elif kind=='ready':
             self.ready=True
             self.badge.setText(tr('NPU 就绪'))
-            self.state.setText(tr('准备就绪'))
+            self.set_state(tr('准备就绪'))
             self.state.setToolTip('')
             self.partial.setText(tr('点击开始收音。'))
             self.start.setEnabled(True)
             if isinstance(value,dict) and value.get('load_error'):
-                self.state.setText(tr('模型加载失败 · 可点击开始收音重试，或在设置中切换模型'))
+                self.set_state(tr('模型加载失败 · 可点击开始收音重试，或在设置中切换模型'))
                 self.state.setToolTip(value['load_error'])
                 self.notify(tr('完整原因见状态文字提示及本机 model-load-error.log（设置 → 存储与配置可打开目录）'))
                 self.badge.setText(tr('需重新加载模型'))
                 self.autostart=False
                 if value.get('download_cancelled'):
-                    self.state.setText(tr('下载已取消 · 点击开始收音继续'));self.notify(value['load_error'])
+                    self.set_state(tr('下载已取消 · 点击开始收音继续'));self.notify(value['load_error'])
             if self.autostart:
                 self.autostart=False
                 self.toggle()
             self.file_queue.set_available(bool(self.worker) and not self.capturing and not self.closing)
         elif kind=='listening':
-            self.state.setText(tr('●  正在收音'))
+            self.set_state(tr('●  正在收音'))
             self.state.setToolTip('')
             self.badge.setText(tr('NPU 识别中'))
             self.partial.setText(tr('正在聆听…'))
@@ -1158,7 +1167,7 @@ class Window(QMainWindow):
             self.new_button.setText(tr('＋  新建字幕'))
             self.meter.setValue(0)
             self.last_partial=''
-            if not self.state.text().startswith((tr('错误'),tr('下载已取消'))):self.state.setText(tr('已停止'))
+            if not self.state.text().startswith((tr('错误'),tr('下载已取消'))):self.set_state(tr('已停止'))
             self.badge.setText(tr('NPU 就绪') if not self.worker or self.worker.engine_key else tr('需重新加载模型'))
             self.refresh_sessions()
             self.render()
@@ -1166,7 +1175,7 @@ class Window(QMainWindow):
         elif kind=='error':
             detail=str(value)
             summary=detail.splitlines()[0] if detail else tr('请检查收音与模型设置')
-            self.state.setText(tr('错误 · ')+summary[:85]+('…' if len(summary)>85 else ''))
+            self.set_state(tr('错误 · ')+summary[:85]+('…' if len(summary)>85 else ''))
             self.state.setToolTip(detail)
             self.notify(summary[:100]);self.notice.setToolTip(detail)
         if kind in ('ready','listening','stopped','error','download','download_done','download_cancelled'):self.sync_tray()
@@ -1346,16 +1355,16 @@ class Window(QMainWindow):
             status=state.get('translation_status')
             if status=='translating':
                 done=state.get('translation_done',0);total=state.get('translation_total',0)
-                self.state.setText(tr('批量翻译中 · {0}/{1} 批 · ').format(done, total)+name)
+                self.set_state(tr('批量翻译中 · {0}/{1} 批 · ').format(done, total)+name)
             elif status=='completed':
                 flags=state.get('translation_flags',0)
-                self.state.setText(tr('翻译完成')+ (tr(' · {0} 处译文待核').format(flags) if flags else '') +' · '+name)
+                self.set_state(tr('翻译完成')+ (tr(' · {0} 处译文待核').format(flags) if flags else '') +' · '+name)
             elif status=='failed':
-                self.state.setText(tr('转录完成 · 翻译失败 · ')+name)
+                self.set_state(tr('转录完成 · 翻译失败 · ')+name)
             elif status=='cancelled':
-                self.state.setText(tr('转录完成 · 翻译已取消 · ')+name)
+                self.set_state(tr('转录完成 · 翻译已取消 · ')+name)
             elif status=='disabled':
-                self.state.setText(tr('转录完成 · 翻译已关闭 · ')+name)
+                self.set_state(tr('转录完成 · 翻译已关闭 · ')+name)
 
     def _enqueue_file_batches(self,run_id):
         """Read the preceding translations after the previous batch is committed."""
@@ -1766,7 +1775,14 @@ class Window(QMainWindow):
             if self.worker:self.worker.update_gain(self.settings.get('agc'))
             self.apply_display()
             self.sync_live_asr_controls()
-            self.notify(tr('界面语言已更改，重新启动程序后生效') if self.dialog.settings.get('ui_language','zh')!=language else tr('设置已保存'))
+            if self.dialog.settings.get('ui_language','zh')!=language:
+                answer=QMessageBox.question(self,tr('界面语言已更改'),
+                    tr('界面语言已更改，需要重新启动程序才能生效。现在重启吗？'),
+                    QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
+                if answer==QMessageBox.StandardButton.Yes:
+                    self.restart_application();return
+                self.notify(tr('界面语言已更改，完全退出程序后重新启动生效'))
+            else:self.notify(tr('设置已保存'))
         else:
             self.apply_display()
             if self.worker:self.worker.update_gain(self.settings.get('agc'))
@@ -2006,7 +2022,7 @@ class Window(QMainWindow):
                 self.file_batches.wait(1000)
                 if hasattr(self.translator,'stop'):self.translator.stop()
                 self.sync_tray()
-            self.state.setText(tr('正在保存并退出…'))
+            self.set_state(tr('正在保存并退出…'))
             event.ignore()
             QTimer.singleShot(200,self.close)
         else:

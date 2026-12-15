@@ -586,7 +586,6 @@
  "界面文字的语言；保存后重新启动程序生效。": "Langue du texte de l'interface ; prend effet après le redémarrage du programme.",
  "界面模块间距": "Espacement des modules de l'interface",
  "界面语言": "Langue de l'interface",
- "界面语言已更改，重新启动程序后生效": "La langue de l'interface a changé ; elle prendra effet après le redémarrage du programme",
  "留空保留本机已有密钥；新服务请填写密钥": "Laissez vide pour conserver la clé déjà présente sur cet ordinateur ; pour un nouveau service, saisissez une clé",
  "目标 0.5 秒 · 自适应": "Cible 0,5 s · adaptatif",
  "目标 0.75 秒 · 自适应": "Cible 0,75 s · adaptatif",
@@ -970,5 +969,8 @@
  "中性黑白": "Noir et blanc neutres",
  "记录模式 · 只按完整句提交": "Mode enregistrement · ne valider que les phrases complètes",
  "NPU 就绪": "NPU prêt",
- "NPU 识别中": "NPU en transcription"
+ "NPU 识别中": "NPU en transcription",
+ "界面语言已更改": "Langue de l’interface modifiée",
+ "界面语言已更改，完全退出程序后重新启动生效": "Langue de l’interface modifiée. Quittez complètement le programme puis relancez-le pour l’appliquer.",
+ "界面语言已更改，需要重新启动程序才能生效。现在重启吗？": "Langue de l’interface modifiée. Un redémarrage est nécessaire pour l’appliquer. Redémarrer maintenant ?"
 }

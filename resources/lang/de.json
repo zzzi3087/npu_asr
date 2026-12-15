@@ -586,7 +586,6 @@
  "界面文字的语言；保存后重新启动程序生效。": "Die Sprache der Oberfläche; wird nach dem Speichern mit einem Neustart des Programms wirksam.",
  "界面模块间距": "Abstand zwischen Oberflächenmodulen",
  "界面语言": "Oberflächensprache",
- "界面语言已更改，重新启动程序后生效": "Die Oberflächensprache wurde geändert und wird nach einem Neustart des Programms wirksam",
  "留空保留本机已有密钥；新服务请填写密钥": "Leer lassen, um den vorhandenen Schlüssel zu behalten; für einen neuen Dienst bitte den Schlüssel eintragen",
  "目标 0.5 秒 · 自适应": "Ziel 0,5 Sekunden · adaptiv",
  "目标 0.75 秒 · 自适应": "Ziel 0,75 Sekunden · adaptiv",
@@ -970,5 +969,8 @@
  "中性黑白": "Neutral Schwarz-Weiß",
  "记录模式 · 只按完整句提交": "Aufnahmemodus · nur vollständige Sätze übernehmen",
  "NPU 就绪": "NPU bereit",
- "NPU 识别中": "NPU transkribiert"
+ "NPU 识别中": "NPU transkribiert",
+ "界面语言已更改": "Oberflächensprache geändert",
+ "界面语言已更改，完全退出程序后重新启动生效": "Oberflächensprache geändert. Beenden Sie das Programm vollständig und starten Sie es neu, um sie anzuwenden.",
+ "界面语言已更改，需要重新启动程序才能生效。现在重启吗？": "Oberflächensprache geändert. Zum Anwenden ist ein Neustart erforderlich. Jetzt neu starten?"
 }
