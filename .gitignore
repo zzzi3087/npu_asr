@@ -1,0 +1,17 @@
+# 忽略本机配置、下载的模型、运行缓存和构建产物。
+__pycache__/
+*.py[cod]
+runtime/
+models/
+cache*/
+*.log
+*.tmp
+*.part
+*.sqlite*
+.env*
+settings.json
+health.json
+file-queue.json
+build/
+dist/
+releases/
