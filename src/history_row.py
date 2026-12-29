@@ -1,6 +1,6 @@
 """Compact history entries; one shared menu is owned by the main window."""
 from i18n import tr
-from PySide6.QtCore import Qt,Signal
+from PySide6.QtCore import QEvent,Qt,Signal
 from PySide6.QtWidgets import QFrame,QLabel,QToolButton,QHBoxLayout,QVBoxLayout,QSizePolicy
 
 
@@ -14,9 +14,9 @@ class HistoryRow(QFrame):
         self.setObjectName('historyRow')
         layout=QHBoxLayout(self);layout.setContentsMargins(10,9,5,9);layout.setSpacing(3)
         text=QVBoxLayout();text.setSpacing(4)
-        self.title=QLabel();self.title.setObjectName('historyTitle')
+        self.title=QLabel();self.title.setObjectName('historyTitle');self.title.setTextFormat(Qt.TextFormat.PlainText)
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
-        self.detail=QLabel();self.detail.setObjectName('historyDetail')
+        self.detail=QLabel();self.detail.setObjectName('historyDetail');self.detail.setTextFormat(Qt.TextFormat.PlainText)
         self.detail.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
         for label in (self.title,self.detail):label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         text.addWidget(self.title);text.addWidget(self.detail);layout.addLayout(text,1)
@@ -50,7 +50,8 @@ class HistoryRow(QFrame):
 
     def changeEvent(self,event):
         super().changeEvent(event)
-        if hasattr(self,'title'):self.elide_title()
+        if hasattr(self,'title') and event.type() in (QEvent.Type.FontChange,QEvent.Type.StyleChange,QEvent.Type.ApplicationFontChange):
+            self.elide_title()
 
     def mousePressEvent(self,event):
         if event.button()==Qt.MouseButton.LeftButton:self.activated.emit(self.sid)

@@ -286,8 +286,12 @@ def attach_console():
     """Preserve redirected pipes; attach a console only when no stdout handle exists."""
     if sys.stdout is not None and not getattr(sys,'frozen',False):return
     if os.name=='nt':
-        out_stream=_wrap_std_handle(-11) if sys.stdout is None else sys.stdout
-        err_stream=_wrap_std_handle(-12) if sys.stderr is None else sys.stderr
+        # PyInstaller's runtime hook redirects None stdout/stderr to os.devnull.
+        need_out=(sys.stdout is None or getattr(sys.stdout,'name',None)==os.devnull)
+        need_err=(sys.stderr is None or getattr(sys.stderr,'name',None)==os.devnull)
+        if not need_out and not need_err:return
+        out_stream=_wrap_std_handle(-11) if need_out else sys.stdout
+        err_stream=_wrap_std_handle(-12) if need_err else sys.stderr
         if out_stream is not None:
             sys.stdout=out_stream
             if err_stream is not None:sys.stderr=err_stream
@@ -302,6 +306,11 @@ def attach_console():
 
 def main(argv):
     attach_console()
+    for name in ('stdout','stderr'):
+        stream=getattr(sys,name,None)
+        if stream is not None and hasattr(stream,'reconfigure'):
+            try:stream.reconfigure(encoding='utf-8',errors='replace')
+            except (OSError,ValueError):pass
     try:
         result=dispatch(list(argv))
         payload={'ok':True,'result':result}

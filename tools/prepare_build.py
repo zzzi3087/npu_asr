@@ -30,8 +30,11 @@ def main():
     target=ROOT/'licenses/third-party';target.mkdir(exist_ok=True)
     records=[]
     names=[]
-    for line in (ROOT/'requirements/runtime.txt').read_text().splitlines():
-        if '==' in line:names.append(line.split('==')[0])
+    for line in (ROOT/'requirements/runtime.txt').read_text('utf-8').splitlines():
+        if '==' in line:
+            spec,_,marker=line.partition(';')
+            if marker and 'win32' in marker and sys.platform!='win32':continue
+            names.append(spec.split('==')[0].strip())
     names+=['Python','PyInstaller','pyinstaller-hooks-contrib']
     for name in names:
         if name=='Python':
@@ -56,11 +59,13 @@ def main():
             'project_urls':dist.metadata.get_all('Project-URL') or []})
         for item in dist.files or []:
             parts=Path(str(item)).parts
-            if not any(part.endswith(('.dist-info','.egg-info')) for part in parts):continue
-            if not any('license' in part.lower() or 'copying' in part.lower() or 'notice' in part.lower() for part in parts[1:]):continue
+            in_meta=any(part.endswith(('.dist-info','.egg-info')) for part in parts)
+            is_license=any(word in part.lower() for part in (parts[1:] if in_meta else parts[-1:]) for word in ('license','licence','copying','notice'))
+            if not is_license:continue
+            if not in_meta and len(parts)>2:continue
             source=Path(dist.locate_file(item))
             if source.is_file():
-                destination=folder/Path(*parts[1:]);destination.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(source,destination)
+                destination=folder/Path(*parts[1:] if in_meta else parts[-1:]);destination.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(source,destination)
     (target/'DEPENDENCIES.json').write_text(json.dumps(records,ensure_ascii=False,indent=2),'utf-8')
     for source in (ROOT/'licenses').glob('*LICENSE.txt'):shutil.copyfile(source,target/source.name)
     for name,url in {'LGPL-3.0.txt':'https://raw.githubusercontent.com/qt/qtbase/dev/LICENSES/LGPL-3.0-only.txt','GPL-3.0.txt':'https://raw.githubusercontent.com/qt/qtbase/dev/LICENSES/GPL-3.0-only.txt'}.items():

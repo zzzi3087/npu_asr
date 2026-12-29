@@ -155,8 +155,9 @@ class ThemeEditor(QWidget):
         self.refresh_mode(emit=False)
 
     def filter(self,text):
+        needle=text.strip().casefold()
         for name,label,field in self.filter_rows:
-            visible=not text or text.strip() in name
+            visible=not needle or needle in name.casefold()
             label.setVisible(visible)
             if field:field.setVisible(visible)
 

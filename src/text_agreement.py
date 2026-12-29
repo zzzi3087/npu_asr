@@ -9,20 +9,26 @@ class TextAgreement:
     def __init__(self):self.confirmed=[];self.previous=''
 
     def offset(self,text):
-        if not self.confirmed:return 0
-        spans=list(UNITS.finditer(text));keys=[normalized(m.group()) for m in spans]
-        count=len(self.confirmed)
-        if keys[:count]==self.confirmed:return spans[count-1].end()
+        confirmed=[word for word in self.confirmed if word]
+        if not confirmed:return 0
+        nonempty=[]
+        for span in UNITS.finditer(text):
+            key=normalized(span.group())
+            if key:nonempty.append((span,key))
+        if not nonempty:return 0
+        keys=[key for _,key in nonempty]
+        count=len(confirmed)
+        if keys[:count]==confirmed:return nonempty[count-1][0].end()
         # Usually the exact prefix suffices. When ASR revises an earlier word,
         # align only the bounded prefix, never match an arbitrary repeated suffix.
         keys=keys[:count+12];row=list(range(len(keys)+1))
-        for i,word in enumerate(self.confirmed,1):
+        for i,word in enumerate(confirmed,1):
             current=[i]
             for j,key in enumerate(keys,1):
                 current.append(min(row[j]+1,current[-1]+1,row[j-1]+(word!=key)))
             row=current
         end=min(range(len(row)),key=lambda j:(row[j],abs(j-count)))
-        return spans[end-1].end() if end else 0
+        return nonempty[end-1][0].end() if end else 0
 
     def update(self,text,final=False,language='English'):
         """Return newly confirmed text, remaining preview and character offsets."""

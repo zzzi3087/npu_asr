@@ -26,7 +26,6 @@ class SettingsPages(QWidget):
         self.search=QLineEdit();self.search.setPlaceholderText(tr('查找设置…'));self.search.setClearButtonEnabled(True)
         self.search.setAccessibleName(tr('搜索设置分类'));column.addWidget(self.search)
         self.navigation=QListWidget();self.navigation.setObjectName('settingsNavigation')
-        self.navigation.setStyleSheet('QListWidget::item { padding:6px 10px; margin:1px 0; }')
         self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         column.addWidget(self.navigation,1)
         self.no_results=QLabel(tr('未找到相关分类'));self.no_results.setObjectName('muted');self.no_results.hide();column.addWidget(self.no_results)
@@ -53,9 +52,9 @@ class SettingsPages(QWidget):
         self.navigation.blockSignals(True);self.navigation.clear()
         for index in self.order:
             _,title=self.pages[index];category,description,keywords=PAGE_INFO[title]
-            haystack=(title+' '+tr(title)+' '+description+' '+keywords).casefold()
+            haystack=(category+' '+title+' '+tr(title)+' '+description+' '+keywords).casefold()
             if query and query not in haystack:continue
-            item=QListWidgetItem(tr(title));item.setData(Qt.ItemDataRole.UserRole,index);item.setToolTip(tr(description))
+            item=QListWidgetItem(tr(title));item.setData(Qt.ItemDataRole.UserRole,index);item.setToolTip(description)
             self.navigation.addItem(item);matches+=1
             if index==selected:self.navigation.setCurrentItem(item)
         self.navigation.blockSignals(False);self.no_results.setVisible(not matches)
@@ -69,7 +68,7 @@ class SettingsPages(QWidget):
 
     def _changed(self,index):
         if index<0 or index>=len(self.pages):return
-        title=self.pages[index][1];self.heading.setText(tr(title));self.description.setText(tr(PAGE_INFO.get(title,('',title,''))[1]))
+        title=self.pages[index][1];self.heading.setText(tr(title));self.description.setText(PAGE_INFO.get(title,('',title,''))[1])
         self.navigation.blockSignals(True)
         for n in range(self.navigation.count()):
             item=self.navigation.item(n)

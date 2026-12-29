@@ -22,8 +22,12 @@ def normalize_desktop_captions(value=None,strict=False):
         if key not in result:continue
         okay=False
         if key in ('enabled','locked','topmost','bold','preview_enabled'):okay=type(item) is bool
-        elif key.endswith('_font'):okay=valid_family(item)
-        elif key.endswith('_color'):okay=isinstance(item,str) and bool(re.fullmatch(r'#[0-9a-fA-F]{6}',item))
+        elif key.endswith('_font'):
+            okay=valid_family(item)
+            if okay:item=item.strip()
+        elif key.endswith('_color'):
+            okay=isinstance(item,str) and bool(re.fullmatch(r'#[0-9a-fA-F]{6}',item.strip()))
+            if okay:item=item.strip().lower()
         elif key in ('x','bottom'):okay=item is None or (type(item) is int and -100000<=item<=100000)
         elif key=='screen':okay=isinstance(item,str) and len(item)<=200
         elif key in limits:

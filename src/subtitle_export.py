@@ -11,7 +11,9 @@ from i18n import tr
 import csv
 import io
 import json
+import os
 import re
+import tempfile
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,15 +78,23 @@ def caption_lines(row, content='bilingual'):
     source = str(row.get('en') or '')
     translation = str(row.get('zh') or '')
     if content == 'source':
-        return [source] if source else []
+        return [source] if source.strip() else []
     if content == 'translation':
-        return [translation] if translation else []
-    lines = [source] if source else []
-    if translation and translation != source:
+        return [translation] if translation.strip() else []
+    lines = [source] if source.strip() else []
+    if translation.strip() and translation != source:
         lines.append(translation)
-    if not lines and translation:
+    if not lines and translation.strip():
         lines.append(translation)
     return lines
+
+
+def _sanitize_cue_text(text, is_vtt=False):
+    cleaned = str(text).replace('\r\n', '\n').replace('\r', '\n')
+    cleaned = re.sub(r'\n{2,}', '\n', cleaned)
+    if is_vtt:
+        cleaned = cleaned.replace('-->', '--&gt;')
+    return cleaned
 
 
 def _cue_end(rows, index):
@@ -105,8 +115,9 @@ def _timestamped_text(rows, content, separator=',', header=''):
         if lines:
             cues.append((row, lines))
     cue_rows = [row for row, _lines in cues]
+    is_vtt = bool(header.startswith('WEBVTT'))
     for index, (row, lines) in enumerate(cues):
-        text = '\n'.join(lines)
+        text = '\n'.join(_sanitize_cue_text(line, is_vtt=is_vtt) for line in lines)
         chunks.append(f'{index + 1}\n'
             f'{cue_time(row["start_ms"], separator)} --> {cue_time(_cue_end(cue_rows, index), separator)}\n'
             f'{text}\n')
@@ -261,7 +272,21 @@ def export_single_file(history, session_id, path, content='bilingual'):
         raise ValueError(tr('请选择 TXT、SRT、VTT、CSV 或 JSON 格式'))
     rows = history.rows(session_id)
     text, encoding = render_text(target.key, session, rows, content)
-    path.write_text(text, encoding=encoding)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix='.' + path.name + '.', suffix='.tmp', dir=str(path.parent))
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, 'w', encoding=encoding, newline='') as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temp_path.replace(path)
+    except BaseException:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     return len(rows)
 
 

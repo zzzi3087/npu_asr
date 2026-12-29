@@ -111,12 +111,15 @@ class AudioWorker(QThread):
 
     def health(self, state):
         # Diagnostics intentionally contain no microphone audio or transcript text.
-        DATA.mkdir(exist_ok=True)
+        DATA.mkdir(parents=True,exist_ok=True)
         self.last_health = time.monotonic()
         engine=getattr(self,'engine',None)
-        (DATA / 'health.json').write_text(json.dumps({**self.metrics, 'state': state,
+        target = DATA / 'health.json'
+        temp = target.with_name('health.json.tmp')
+        temp.write_text(json.dumps({**self.metrics, 'state': state,
             'updated': time.time(), 'asr_devices': engine.devices if engine else {},
-            'model_directory':str(getattr(engine,'model_dir',getattr(engine,'path','')))}, indent=2))
+            'model_directory':str(getattr(engine,'model_dir',getattr(engine,'path','')))}, indent=2),'utf-8')
+        temp.replace(target)
 
     def run(self):
         com_initialized=False
@@ -180,10 +183,25 @@ class AudioWorker(QThread):
         count = 0
 
         last_callback=[time.monotonic()]
+        transient_status=[0]
         def callback(indata, status):
             last_callback[0]=time.monotonic()
             if status:
-                failure.append(str(status))
+                lowered=str(status).lower()
+                # Ignore benign priming output and occasional underflows; abort
+                # only on sustained overflows or unrecognised fatal flags.
+                if lowered=='priming output':
+                    pass
+                elif lowered in ('input underflow','output underflow','output overflow'):
+                    transient_status[0]+=1
+                elif lowered=='input overflow':
+                    transient_status[0]+=1
+                    if transient_status[0]>=16:
+                        failure.append(str(status))
+                else:
+                    failure.append(str(status))
+            if not len(indata):
+                return
             try:
                 blocks.put_nowait(indata)
             except queue.Full:
@@ -232,17 +250,21 @@ class AudioWorker(QThread):
                     if source['kind']=='desktop' and time.monotonic()-last_callback[0]>.15:
                         raw=idle_audio
                     else:continue
+                if not len(raw):continue
                 mono = raw.mean(axis=1)
+                if not np.all(np.isfinite(mono)):mono=np.where(np.isfinite(mono),mono,0.).astype(np.float32)
                 converted = resampler.resample_chunk(mono)
-                remainder = np.concatenate([remainder, converted])
+                remainder = np.concatenate([remainder, converted]) if len(remainder) else converted
                 while len(remainder) >= 512:
                     recognizer.push(remainder[:512])
                     remainder = remainder[512:]
                 count += 1
-                self.metrics['capture_blocks'] += 1
+                if raw is not idle_audio:
+                    self.metrics['capture_blocks'] += 1
                 if time.monotonic()-last_meter >= .2:
                     rms = float(np.sqrt(np.mean(mono**2)))
-                    self.event.emit('level', min(100, int(rms*600)))
+                    if np.isfinite(rms):
+                        self.event.emit('level', min(100, int(rms*600)))
                     last_meter = time.monotonic()
                 # Drain pending audio first; preview work is coalesced, audio is
                 # retained. A backlog must never starve finalisation: once the

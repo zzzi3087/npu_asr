@@ -25,8 +25,9 @@ def check_cancel(cancel):
 def media_tools():
     candidates=[RESOURCE_DIR/'media-tools'/'bin']
     if os.environ.get('PARAKEET_FFMPEG_DIR'):candidates.insert(0,Path(os.environ['PARAKEET_FFMPEG_DIR']))
+    names=('ffmpeg.exe','ffprobe.exe') if os.name=='nt' else ('ffmpeg','ffprobe')
     for folder in candidates:
-        ffmpeg,ffprobe=folder/'ffmpeg.exe',folder/'ffprobe.exe'
+        ffmpeg,ffprobe=folder/names[0],folder/names[1]
         if ffmpeg.is_file() and ffprobe.is_file():return str(ffmpeg),str(ffprobe)
     ffmpeg,ffprobe=shutil.which('ffmpeg'),shutil.which('ffprobe')
     if ffmpeg and ffprobe:return ffmpeg,ffprobe
@@ -37,18 +38,45 @@ def process_options():
     return {'creationflags':subprocess.CREATE_NO_WINDOW|subprocess.BELOW_NORMAL_PRIORITY_CLASS} if os.name=='nt' else {}
 
 
-def _stop(process):
-    if process.poll() is None:
-        process.terminate()
-        try:process.wait(timeout=1)
-        except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
+def _safe_int(value, default=0):
+    try:
+        return int(value)
+    except (ValueError, TypeError):
+        return default
+
+
+def _input_arg(path):
+    raw = str(path)
+    if os.name != 'nt' and (raw.startswith('-') or ':' in Path(raw).name):
+        return str(Path(raw).resolve())
+    return raw
+
+
+def _stop(process,close_pipes=True):
+    try:
+        if process.poll() is None:
+            try:
+                process.terminate()
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                try:process.wait(timeout=5)
+                except (subprocess.TimeoutExpired, OSError):pass
+            except OSError:
+                pass
+    finally:
+        if close_pipes:
+            for pipe in (process.stdout, process.stderr):
+                if pipe is not None:
+                    try:pipe.close()
+                    except OSError:pass
 
 
 def probe(path,cancel):
     _,ffprobe=media_tools();check_cancel(cancel)
     command=[ffprobe,'-v','error','-protocol_whitelist','file,pipe','-select_streams','a:0',
         '-show_entries','format=duration,size,format_name:stream=index,codec_name,sample_rate,channels,channel_layout,duration',
-        '-of','json',str(path)]
+        '-of','json',_input_arg(path)]
     process=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.PIPE,stdin=subprocess.DEVNULL,**process_options())
     deadline=time.monotonic()+60
     try:
@@ -58,13 +86,14 @@ def probe(path,cancel):
             except subprocess.TimeoutExpired:
                 if time.monotonic()>deadline:raise RuntimeError(tr('读取媒体信息超时，请检查文件或磁盘'))
         if process.returncode:raise RuntimeError(tr('无法读取音频文件，文件可能损坏或格式不受支持'))
-        info=json.loads(out)
-        if not info.get('streams'):raise ValueError(tr('该文件没有可转录的音轨'))
-        stream=info['streams'][0];fmt=info.get('format',{})
+        try:info=json.loads(out)
+        except (ValueError,TypeError):raise RuntimeError(tr('无法读取音频文件，文件可能损坏或格式不受支持')) from None
+        if not isinstance(info,dict) or not info.get('streams'):raise ValueError(tr('该文件没有可转录的音轨'))
+        stream=info['streams'][0];fmt=info.get('format') or {}
         duration=finite(stream.get('duration')) or finite(fmt.get('duration')) or 0.
-        return {'duration':max(0.,duration),'sample_rate':int(stream.get('sample_rate',0)),
-            'channels':int(stream.get('channels',0)),'codec':stream.get('codec_name','unknown'),
-            'format':fmt.get('format_name','unknown'),'size':path.stat().st_size}
+        return {'duration':max(0.,duration),'sample_rate':_safe_int(stream.get('sample_rate',0)),
+            'channels':_safe_int(stream.get('channels',0)),'codec':str(stream.get('codec_name') or 'unknown'),
+            'format':str(fmt.get('format_name') or 'unknown'),'size':path.stat().st_size}
     finally:_stop(process)
 
 
@@ -74,8 +103,11 @@ def finite(value):
     return number if math.isfinite(number) else None
 
 
+_STANDARD_WAV_PCM = {'pcm_s16le','pcm_s24le','pcm_s32le','pcm_f32le','pcm_u8'}
+
+
 def run_ffmpeg(command,cancel,duration,progress):
-    """Drain stdout separately; cancellation never waits for a progress line."""
+    """Drain stdout separately; bounded stderr tail and stall watchdog."""
     lines=queue.Queue(maxsize=128)
     with tempfile.TemporaryFile() as errors:
         process=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=errors,stdin=subprocess.DEVNULL,**process_options())
@@ -84,14 +116,21 @@ def run_ffmpeg(command,cancel,duration,progress):
                 for raw in iter(process.stdout.readline,b''):
                     try:lines.put_nowait(raw.decode('utf-8','replace').strip())
                     except queue.Full:pass
-            finally:process.stdout.close()
+            finally:
+                try:process.stdout.close()
+                except OSError:pass
         reader=threading.Thread(target=read,daemon=True);reader.start()
-        last=0.;seconds=0.
+        last=0.;seconds=0.;last_activity=time.monotonic()
+        stall_timeout=180.
         try:
             while process.poll() is None or reader.is_alive() or not lines.empty():
                 check_cancel(cancel)
                 try:line=lines.get(timeout=.15)
-                except queue.Empty:continue
+                except queue.Empty:
+                    if time.monotonic()-last_activity>stall_timeout:
+                        raise RuntimeError(tr('FFmpeg 处理超时，请检查文件或磁盘'))
+                    continue
+                last_activity=time.monotonic()
                 if line.startswith('out_time_us='):
                     try:seconds=max(seconds,int(line.partition('=')[2])/1e6)
                     except ValueError:continue
@@ -107,7 +146,7 @@ def run_ffmpeg(command,cancel,duration,progress):
             progress(1.,seconds)
             return text
         finally:
-            _stop(process);reader.join(timeout=2)
+            _stop(process,close_pipes=False);reader.join(timeout=2)
 
 
 def filters(options):
@@ -123,13 +162,14 @@ def analyze(path,info,options,cancel,progress):
     chain+=filters(options)+['astats@mono=metadata=0:reset=0:measure_perchannel=none:measure_overall=RMS_level+Peak_level+DC_offset',
         'loudnorm=I=-20:TP=-2:LRA=11:print_format=json']
     command=[ffmpeg,'-hide_banner','-nostdin','-nostats','-threads','1','-filter_threads','1','-stats_period','0.25',
-        '-progress','pipe:1','-protocol_whitelist','file,pipe','-i',str(path),'-map','0:a:0','-vn','-sn','-dn',
+        '-progress','pipe:1','-protocol_whitelist','file,pipe','-i',_input_arg(path),'-map','0:a:0','-vn','-sn','-dn',
         '-af',','.join(chain),'-f','null','-']
     span=.5 if channel_guard else 1.
     text=run_ffmpeg(command,cancel,info['duration'],lambda fraction,seconds:progress(None if fraction is None else fraction*span,seconds))
     matches=re.findall(r'\{\s*"input_i".*?\}',text,re.S)
     if not matches:raise RuntimeError(tr('FFmpeg 未返回响度测量结果'))
-    stats=json.loads(matches[-1])
+    try:stats=json.loads(matches[-1])
+    except (ValueError,TypeError):raise RuntimeError(tr('FFmpeg 未返回响度测量结果')) from None
     def measurement(label):
         found=re.findall(r'\[astats@mono @[^\]]+\] '+re.escape(label)+r':\s*([-+\w.]+)',text)
         return finite(found[-1]) if found else None
@@ -160,7 +200,7 @@ def analyze(path,info,options,cancel,progress):
         if speech_enhancement:
             warnings.append(tr('低音量且夹杂高峰值，已启用轻度降噪、动态增益与峰值保护，目标约 −16 LUFS；不能恢复原有失真'))
         elif abs(wanted)>=2. or (peak is not None and peak>-1.):
-            gain=min(24.,wanted,-2.-peak if peak is not None else 0.)
+            gain=min(24.,wanted,-2.-peak) if peak is not None else min(24.,wanted)
             if wanted>24.:warnings.append(tr('已限制最大增益为 24 dB；极低音量仍可能影响识别'))
     if peak is not None and peak>=-.1:warnings.append(tr('原音频可能已有削波失真，音量调整不能修复已损失的信息'))
     if abs(result['dc_offset'] or 0)>0.02:warnings.append(tr('检测到明显直流偏置，可尝试开启 80 Hz 低频过滤'))
@@ -172,7 +212,7 @@ def analyze(path,info,options,cancel,progress):
 
 def prepare(path,directory,stats,cancel,progress):
     # Reuse compatible PCM without another encode; never modify the input file.
-    if stats['codec'].startswith('pcm_') and stats['sample_rate']==16000 and stats['channels']==1 and not stats['highpass'] and not stats.get('speech_enhancement') and abs(stats['gain_db'])<.01 and path.suffix.lower() in ('.wav','.wave'):
+    if stats['codec'] in _STANDARD_WAV_PCM and stats['sample_rate']==16000 and stats['channels']==1 and not stats['highpass'] and not stats.get('speech_enhancement') and abs(stats['gain_db'])<.01 and path.suffix.lower() in ('.wav','.wave'):
         progress(1.,stats['duration']);return path
     free=shutil.disk_usage(directory).free
     if stats['duration'] and free<stats['duration']*64000+64*1024*1024:
@@ -186,7 +226,7 @@ def prepare(path,directory,stats,cancel,progress):
             'alimiter=limit=0.794328:level=false:latency=true']
     elif abs(stats['gain_db'])>=.01:chain.append(f'volume={stats["gain_db"]:.2f}dB')
     command=[ffmpeg,'-hide_banner','-nostdin','-nostats','-threads','1','-filter_threads','1','-stats_period','0.25',
-        '-progress','pipe:1','-protocol_whitelist','file,pipe','-i',str(path),'-map','0:a:0','-vn','-sn','-dn',
+        '-progress','pipe:1','-protocol_whitelist','file,pipe','-i',_input_arg(path),'-map','0:a:0','-vn','-sn','-dn',
         '-af',','.join(chain),'-ac','1','-ar','16000','-c:a','pcm_f32le','-rf64','auto','-y',str(target)]
     run_ffmpeg(command,cancel,stats['duration'],progress)
     return target

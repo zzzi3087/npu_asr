@@ -70,7 +70,7 @@ class Window(QMainWindow):
         self.history=History(recover=True)
         self.current_session=self.view_session=None
         self.capturing=self.closing=self.ready=False
-        self._exit_requested=self._closed=self._in_tray=self._tray_dialog_hidden=False
+        self._exit_requested=self._closed=self._in_tray=self._tray_dialog_hidden=self._was_maximized=False
         self.tray=None
         self.file_queue=FileQueue(self)
         self.file_dialog=None;self._tray_file_hidden=False
@@ -133,7 +133,8 @@ class Window(QMainWindow):
         QTimer.singleShot(1500,self.resume_file_batch_translations)
 
     def profile(self):
-        return next(p for p in self.settings['profiles'] if p['id']==self.settings['selected_profile'])
+        profiles=self.settings.get('profiles') or []
+        return next((p for p in profiles if p.get('id')==self.settings.get('selected_profile')),profiles[0])
 
     def build_ui(self):
         root=QWidget()
@@ -423,10 +424,12 @@ class Window(QMainWindow):
         self.desktop.configure(self.settings.get('desktop_captions'))
         self.sync_desktop_controls()
         self.apply_colors(effective_colors(self.settings.get('colors'),self.settings.get('theme'),self.system_theme.dark))
-        visible=self.isVisible()
-        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint,self.settings['topmost'])
+        topmost=bool(self.settings['topmost'])
+        if bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)!=topmost:
+            visible=self.isVisible()
+            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint,topmost)
+            if visible:self.show()
         self.setWindowOpacity(self.settings['opacity']/100)
-        if visible:self.show()
         self.render()
 
     def sync_caption_visibility(self):
@@ -469,6 +472,7 @@ class Window(QMainWindow):
 
     def hide_to_tray(self):
         if self.closing or not self.tray or not self.tray.available:return False
+        self._was_maximized=self.isMaximized()
         if self.dialog and self.dialog.isVisible():
             self._tray_dialog_hidden=True;self.dialog.hide()
         if self.file_dialog and self.file_dialog.isVisible():
@@ -478,7 +482,10 @@ class Window(QMainWindow):
 
     def restore_from_tray(self):
         if self.closing:return
-        self._in_tray=False;self.showNormal();self.raise_();self.activateWindow()
+        self._in_tray=False
+        if self._was_maximized:self.showMaximized()
+        else:self.showNormal()
+        self.raise_();self.activateWindow()
         if self._tray_dialog_hidden and self.dialog:
             self._tray_dialog_hidden=False;self.dialog.show()
         if self._tray_file_hidden and self.file_dialog:
@@ -916,6 +923,7 @@ class Window(QMainWindow):
             return {'target_language':self.settings.get('target_language')}
         if command=='session-open':
             if not args:raise ValueError(tr('用法：session open <会话ID>'))
+            if not self.history.session(args[0]):raise ValueError(tr('请选择一条历史记录'))
             if args[0] in self.history_rows:self.select_session_id(args[0])
             else:self.view_session=args[0];self.row_limit=100;self.render()
             return {'view_session':self.view_session}
@@ -1691,7 +1699,7 @@ class Window(QMainWindow):
     def cancel_file_translation(self,sid=None):
         sid=sid or self.current_session
         run=self.history.batch_run(sid) if sid else None
-        if not run:return False
+        if not run or run.get('status')=='completed':return False
         self.file_batches.cancel_run(sid,run['run_id'])
         self.batch_active_runs.pop(run['run_id'],None);self.batch_contexts.pop(run['run_id'],None)
         self.history.cancel_batch_run(sid)
@@ -1792,7 +1800,7 @@ class Window(QMainWindow):
             self.notify(tr('当前会话没有可合并的字幕'));return
         if ResegmentDialog(groups,self).exec()!=ResegmentDialog.DialogCode.Accepted:return
         self.history.apply_merges(sid,groups)
-        self._caption_key=None;self.render_now()
+        self.browser.request_rebase();self.render_now()
         if self.settings['translate']:
             self.start_file_translation(sid)
             self.notify(tr('已合并 {0} 处字幕并提交重新翻译，可撤销').format(len(groups)))
@@ -1807,7 +1815,7 @@ class Window(QMainWindow):
         if self.resegment_busy(sid):
             self.notify(tr('该会话正在翻译，请等待完成后再撤销'));return
         if not self.history.restore_backup(sid,backup['id']):return
-        self._caption_key=None;self.render_now()
+        self.browser.request_rebase();self.render_now()
         self.notify(tr('已恢复重新分句前的分段'))
 
     def open_settings(self,*_,page=None):
@@ -1831,6 +1839,7 @@ class Window(QMainWindow):
             self.dialog.tabs.setCurrentIndex(self.dialog.desktop_tab)
             self.preview_desktop(self.dialog.desktop_editor.values())
         if self.worker:self.dialog.gain_preview.connect(self.worker.update_gain)
+        should_restart=False
         if self.dialog.exec()==SettingsDialog.DialogCode.Accepted:
             self.apply_translation_settings(self.dialog.settings)
             if self.worker:self.worker.update_gain(self.settings.get('agc'))
@@ -1841,8 +1850,9 @@ class Window(QMainWindow):
                     tr('界面语言已更改，需要重新启动程序才能生效。现在重启吗？'),
                     QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
                 if answer==QMessageBox.StandardButton.Yes:
-                    self.restart_application();return
-                self.notify(tr('界面语言已更改，完全退出程序后重新启动生效'))
+                    should_restart=True
+                else:
+                    self.notify(tr('界面语言已更改，完全退出程序后重新启动生效'))
             else:self.notify(tr('设置已保存'))
         else:
             self.apply_display()
@@ -1853,7 +1863,8 @@ class Window(QMainWindow):
         # Otherwise every later global theme change repolishes all past dialogs.
         dialog.secrets.clear();dialog.key.clear();dialog.deleteLater()
         self._tray_dialog_hidden=False
-        if self._exit_requested:QTimer.singleShot(0,self.close)
+        if should_restart:self.restart_application()
+        elif self._exit_requested:QTimer.singleShot(0,self.close)
 
     def test_connection(self,profile,key):
         try:self.translator.enqueue('test:'+uuid.uuid4().hex,'test','This is a test of real-time bilingual subtitles.',[],profile,key)
