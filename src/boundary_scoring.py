@@ -189,7 +189,7 @@ def prosody_hint(audio, start_s, end_s, sr=16000):
     tail = audio[hi - tail_len:hi]
     head_rms = _rms(head)
     tail_rms = _rms(tail)
-    if head_rms < 1e-4:
+    if not (math.isfinite(head_rms) and math.isfinite(tail_rms)) or head_rms < 1e-4:
         return 0.0, 0.0
     energy_drop = max(0.0, min(1.0, (head_rms - tail_rms) / head_rms))
     # Compare median-ish representative pitch of two voiced frames.

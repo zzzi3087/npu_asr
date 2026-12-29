@@ -75,7 +75,12 @@ class InstanceActivation(QObject):
             self.clients.discard(socket);socket.deleteLater()
 
     def close(self):
-        for socket in tuple(self.clients):socket.abort()
-        for timer in tuple(self._timers.values()):timer.stop();timer.deleteLater()
-        self._timers.clear();self._handled.clear()
-        self.server.close()
+        for socket in tuple(self.clients):
+            try:socket.abort()
+            except RuntimeError:pass
+        for timer in tuple(self._timers.values()):
+            try:timer.stop();timer.deleteLater()
+            except RuntimeError:pass
+        self._timers.clear();self._handled.clear();self.clients.clear()
+        try:self.server.close()
+        except RuntimeError:pass

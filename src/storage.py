@@ -81,10 +81,16 @@ def load_settings(directory=DATA):
     path = Path(directory) / 'settings.json'
     if path.exists():
         try:
-            loaded = json.loads(path.read_text('utf-8'))
+            loaded = json.loads(path.read_text('utf-8-sig'))
             if isinstance(loaded, dict):
                 saved = loaded
-        except (ValueError, OSError, TypeError):
+        except (ValueError, TypeError):
+            backup = path.with_name('settings.json.corrupt')
+            if not backup.exists():
+                try: backup.write_bytes(path.read_bytes())
+                except OSError: pass
+            saved = {}
+        except OSError:
             saved = {}
         defaults.update({k: v for k, v in saved.items() if k in defaults})
     profiles = defaults.get('profiles')
@@ -266,8 +272,8 @@ class History:
                 (id,session_id,seq,created_at,start_ms,end_ms,en,zh,status,error,uncertain,asr_model,source_language,target_language,timing)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                 (ident,sid,seq,utc_now(),start,end,en,'',status,'',int(uncertain),
-                 meta.get('asr_model','parakeet'),meta.get('source_language','English'),
-                 meta.get('target_language','简体中文'),
+                 meta.get('asr_model') or 'parakeet',meta.get('source_language') or 'English',
+                 meta.get('target_language') or '简体中文',
                  'approximate' if meta.get('approximate_timestamps') else 'word'))
         return ident
 
