@@ -13,7 +13,7 @@ from desktop_caption_config import normalize_desktop_captions
 from audio_sources import normalize_audio_source
 
 FORMAT='parakeet-npu-settings'
-SECRET_NAMES={'apikey','authorization','accesstoken','secret','token','password','credential','credentials','clientsecret','refreshtoken'}
+SECRET_NAMES={'apikey','authorization','accesstoken','secret','token','password','credential','credentials','clientsecret','refreshtoken','xapikey','xauthtoken','anthropicapikey'}
 
 def is_secret(key):return re.sub('[^a-z0-9]','',str(key).lower()) in SECRET_NAMES
 
@@ -26,13 +26,13 @@ def clean_url(value):
     try:p=urlsplit(value)
     except ValueError:raise ValueError(tr('API 地址格式无效')) from None
     if p.username or p.password:raise ValueError(tr('API 地址不能包含用户名或密码'))
-    query=urlencode([(key,val) for key,val in parse_qsl(p.query,keep_blank_values=True) if not is_secret(key)])
+    query=urlencode([(key,val) for key,val in parse_qsl(p.query,keep_blank_values=True) if not is_secret(key) and key.lower()!='key'])
     return urlunsplit((p.scheme,p.netloc,p.path,query,p.fragment))
 
 def checked_colors(value):
     if not isinstance(value,dict):raise ValueError(tr('配色配置必须是对象'))
     for key,color in value.items():
-        if key in DEFAULT_COLORS and (not isinstance(color,str) or not re.fullmatch(r'#[0-9a-fA-F]{6}',color)):
+        if key in DEFAULT_COLORS and (not isinstance(color,str) or not re.fullmatch(r'#[0-9a-fA-F]{6}',color.strip())):
             raise ValueError(tr('颜色须为 #RRGGBB：')+key)
     return normalize_colors(value)
 
@@ -72,9 +72,9 @@ def validate_configuration(value):
     if result['feature_backend'] not in ('numpy','gpu'):raise ValueError(tr('不支持的音频特征计算设备'))
     if result['source_language'] not in {item[0] for item in LANGUAGES}:raise ValueError(tr('不支持的转录语言'))
     if not supported_language(result['asr_model'],result['source_language']):raise ValueError(tr('所选模型不支持此转录语言'))
-    if not isinstance(result['target_language'],str) or not 1<=len(result['target_language'])<=80:raise ValueError(tr('翻译目标语言无效'))
+    if not isinstance(result['target_language'],str) or not 1<=len(result['target_language'].strip())<=80:raise ValueError(tr('翻译目标语言无效'))
     if not isinstance(result['agc'],dict):raise ValueError(tr('增益参数必须是对象'))
-    result['agc']=normalize_agc(result['agc'])
+    result['agc']=normalize_agc(result['agc'],strict=True)
     result['domain_bias']=normalize_domain_bias(result['domain_bias'],strict=True)
     result['desktop_captions']=normalize_desktop_captions(result['desktop_captions'],strict=True)
     result['audio_source']=normalize_audio_source(value.get('audio_source'),strict=True,legacy=result.get('microphone_name',''))
@@ -111,6 +111,8 @@ def validate_configuration(value):
         p['base_url']=clean_url(p['base_url'])
         p.setdefault('extra',{})
         if not isinstance(p['extra'],dict):raise ValueError(tr('服务额外参数必须是对象'))
+        if set(p['extra']) & {'model','messages','system','stream','tools','tool_choice'}:
+            raise ValueError(tr('额外参数不能覆盖 model、messages、system、stream 或工具字段'))
         result['profiles'].append(p);ids.add(p['id'])
     if result['selected_profile'] not in ids:raise ValueError(tr('所选翻译服务不存在'))
     if not isinstance(result['microphone_name'],str) or len(result['microphone_name'])>1000:raise ValueError(tr('麦克风名称无效'))
@@ -132,7 +134,7 @@ def import_configuration(path):
     except (ValueError,UnicodeError):raise ValueError(tr('无法解析 JSON 配置文件')) from None
     if not isinstance(doc,dict):raise ValueError(tr('配置必须是 JSON 对象'))
     if 'format' in doc:
-        if doc['format']!=FORMAT or doc.get('version')!=1:raise ValueError(tr('不支持的配置格式或版本'))
+        if doc['format']!=FORMAT or type(doc.get('version')) is not int or doc.get('version')!=1:raise ValueError(tr('不支持的配置格式或版本'))
         doc=doc.get('settings')
     elif not any(key in doc for key in ('profiles','colors','typography','english_size')):
         raise ValueError(tr('文件中没有可识别的工作台配置'))

@@ -810,13 +810,16 @@ class Window(QMainWindow):
         self.refresh_sessions()
 
     def start_command_server(self):
-        """Accept command line requests on a pipe only the current user can open."""
-        from command_line import SOCKET_NAME
+        """Accept command line requests on a pipe scoped to this data directory."""
+        from command_line import socket_name
+        name=socket_name()
         self._command_buffers={}
         self.command_server=QLocalServer(self)
         self.command_server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+        # The caller already owns application.lock before cleaning a stale pipe.
+        QLocalServer.removeServer(name)
         self.command_server.newConnection.connect(self.on_command_connection)
-        self.command_server.listen(SOCKET_NAME)
+        self.command_server.listen(name)
 
     def on_command_connection(self):
         socket=self.command_server.nextPendingConnection()
@@ -829,6 +832,10 @@ class Window(QMainWindow):
         data=bytes(socket.readAll()).decode('utf-8','replace')
         if not data:return
         buffer=self._command_buffers.get(id(socket),'')+data
+        if len(buffer)>1024*1024:
+            self._command_buffers.pop(id(socket),None)
+            socket.write((json.dumps({'ok':False,'error':'request too large'},ensure_ascii=False)+'\n').encode('utf-8'))
+            socket.flush();socket.disconnectFromServer();return
         if '\n' not in buffer:
             self._command_buffers[id(socket)]=buffer;return
         self._command_buffers.pop(id(socket),None)
@@ -881,15 +888,19 @@ class Window(QMainWindow):
             if action=='clear':self.file_queue.clear_finished();return {'cleared':True}
             raise ValueError(tr('用法：files add|cancel|pause|resume|retry|remove|clear'))
         if command=='model':
+            if not args:raise ValueError('用法：model <模型ID>')
             self.set_live_asr(args[0],self.settings.get('source_language','auto'))
             return {'asr_model':self.settings.get('asr_model'),'source_language':self.settings.get('source_language')}
         if command=='language':
+            if not args:raise ValueError('用法：language <语言ID>')
             self.set_live_asr(self.settings.get('asr_model','parakeet'),args[0])
             return {'asr_model':self.settings.get('asr_model'),'source_language':self.settings.get('source_language')}
         if command=='file-model':
+            if not args:raise ValueError('用法：file-model <模型ID>')
             self.file_queue.set_asr_options(args[0],self.file_queue.asr_options['source_language'])
             return dict(self.file_queue.asr_options)
         if command=='file-language':
+            if not args:raise ValueError('用法：file-language <语言ID>')
             self.file_queue.set_asr_options(self.file_queue.asr_options['asr_model'],args[0])
             return dict(self.file_queue.asr_options)
         if command=='translate':
@@ -930,9 +941,12 @@ class Window(QMainWindow):
         self.state.setVisible(text!=tr('准备就绪'))
 
     def restart_application(self):
-        """Relaunch once the single-instance lock has been released."""
-        program=sys.executable if getattr(sys,'frozen',False) else f'"{sys.executable}" "{sys.argv[0]}"'
-        subprocess.Popen(f'timeout /t 3 /nobreak >nul && start "" {program}',shell=True)
+        """Relaunch without shell parsing once the single-instance lock is released."""
+        command=([sys.executable,'--delay-launch','3'] if getattr(sys,'frozen',False)
+            else [sys.executable,str(Path(sys.argv[0]).resolve()),'--delay-launch','3'])
+        flags=(subprocess.CREATE_NO_WINDOW|subprocess.CREATE_NEW_PROCESS_GROUP) if os.name=='nt' else 0
+        subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,close_fds=True,creationflags=flags)
         self.request_quit()
 
     def set_sidebar_visible(self,visible):
@@ -2086,6 +2100,13 @@ class Window(QMainWindow):
 
 
 def main():
+    if '--delay-launch' in sys.argv:
+        import time
+        index=sys.argv.index('--delay-launch')
+        try:delay=float(sys.argv[index+1]) if index+1<len(sys.argv) else 3.0
+        except ValueError:delay=3.0
+        time.sleep(max(0.0,min(10.0,delay)))
+        del sys.argv[index:index+(2 if index+1<len(sys.argv) else 1)]
     # DirectWrite can render thin CJK strokes unevenly at common Windows scales.
     # Respect explicit Qt platform selection, including headless test platforms.
     if sys.platform=='win32' and 'QT_QPA_PLATFORM' not in os.environ and not any(

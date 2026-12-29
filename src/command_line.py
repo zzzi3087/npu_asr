@@ -6,12 +6,11 @@ Commands that read or write the data directory work without the app running.
 Commands that change a live session are sent to the running app over a local
 named pipe that only the current user can reach.
 """
-import json,os,re,sqlite3,sys
+import hashlib,json,os,re,sqlite3,sys
 from pathlib import Path
 
-SOCKET_NAME='LiveCaptions-command-'+re.sub(r'[^A-Za-z0-9_-]','_',os.environ.get('USERNAME','user'))
 LIVE_COMMANDS={'state','capture','files','model','language','file-model','file-language','translate',
-    'target','session-open','sidebar','desktop','quit','session-export','settings-apply'}
+    'target','session-open','sidebar','desktop','quit','session-export'}
 HELP=[
     ('status','查看程序状态（版本、设置摘要、队列、历史数量、是否在运行）'),
     ('state','查看正在运行的程序的实时状态（需要程序在运行）'),
@@ -46,10 +45,18 @@ def _data_dir():
     return Path(DATA)
 
 
+def socket_name():
+    """Scope the local command pipe to the active data directory."""
+    return 'LiveCaptions-command-'+hashlib.sha256(str(_data_dir().resolve()).casefold().encode('utf-8')).hexdigest()[:24]
+
+
+SOCKET_NAME=socket_name()
+
+
 def _read_only_db():
     path=_data_dir()/'history.sqlite3'
     if not path.is_file():return None
-    return sqlite3.connect(f'file:{path.as_posix()}?mode=ro',uri=True)
+    return sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)
 
 
 def _settings():
@@ -87,7 +94,7 @@ def is_running(timeout=800):
     try:
         from PySide6.QtNetwork import QLocalSocket
     except ImportError:return False
-    socket=QLocalSocket();socket.connectToServer(SOCKET_NAME)
+    socket=QLocalSocket();socket.connectToServer(socket_name())
     connected=socket.waitForConnected(timeout)
     socket.abort()
     return connected
@@ -95,7 +102,7 @@ def is_running(timeout=800):
 
 def send(command,args,timeout=30000):
     from PySide6.QtNetwork import QLocalSocket
-    socket=QLocalSocket();socket.connectToServer(SOCKET_NAME)
+    socket=QLocalSocket();socket.connectToServer(socket_name())
     if not socket.waitForConnected(5000):raise RuntimeError('程序未在运行，无法执行该命令')
     socket.write((json.dumps({'command':command,'args':list(args)},ensure_ascii=False)+'\n').encode('utf-8'))
     socket.flush()
@@ -110,10 +117,40 @@ def send(command,args,timeout=30000):
     return payload.get('result')
 
 
+def _help_document():
+    from app_paths import VERSION
+    from i18n import LANGUAGES as UI_LANGUAGES
+    from languages import ASR_MODELS,LANGUAGES,TARGETS,supported_language
+    models=[{'id':ident,'name':name,
+        'languages':[code for code,_,_ in LANGUAGES if supported_language(ident,code)]}
+        for name,ident in ASR_MODELS]
+    return {
+        'version':VERSION,
+        'usage':'LiveCaptions.exe --cli <command> [args...]',
+        'envelope':{'success':{'ok':True,'result':'<object>'},'error':{'ok':False,'error':'<message>'}},
+        'exit_codes':{'0':'success','1':'error'},
+        'headless_commands':['help','status','files list','session list','session import','session export (when stopped)','settings export','settings import (when stopped)'],
+        'live_commands':['state','capture','files add|cancel|pause|resume|retry|remove|clear','model','language','file-model','file-language','translate','target','session open','session export (when running)','sidebar','desktop','quit'],
+        'commands':[{'command':name,'description':text} for name,text in HELP],
+        'models':models,
+        'languages':[{'id':code,'label':label} for code,label,_ in LANGUAGES],
+        'target_languages':[{'id':code,'label':label} for code,label in TARGETS],
+        'ui_languages':[{'id':code,'label':label} for code,label in UI_LANGUAGES],
+        'examples':[
+            'LiveCaptions.exe --cli status',
+            'LiveCaptions.exe --cli state',
+            'LiveCaptions.exe --cli model qwen3-asr-1.7b',
+            'LiveCaptions.exe --cli language Chinese',
+            'LiveCaptions.exe --cli files add "C:\\path\\to\\audio.wav"',
+            'LiveCaptions.exe --cli settings export settings-backup.json',
+        ],
+    }
+
+
 def headless(command,args):
     from app_paths import VERSION
     if command=='help':
-        return {'commands':[{'command':name,'description':text} for name,text in HELP]}
+        return _help_document()
     if command=='status':
         settings=_settings()
         queue=_queue_document()
@@ -129,7 +166,12 @@ def headless(command,args):
     if command=='files' and args[:1]==['list']:
         return {'jobs':[_job_summary(job) for job in _queue_document().get('jobs',[])]}
     if command=='session' and args[:1]==['list']:
-        return {'sessions':_sessions(args[1] if len(args)>1 else 50)}
+        limit=50
+        if len(args)>1:
+            try:limit=int(args[1])
+            except ValueError:raise ValueError('用法：session list [1-1000]') from None
+            if not 1<=limit<=1000:raise ValueError('用法：session list [1-1000]')
+        return {'sessions':_sessions(limit)}
     if command=='settings' and args[:1]==['export']:
         if len(args)<2:raise ValueError('用法：settings export <文件>')
         from config_io import export_configuration
@@ -137,10 +179,17 @@ def headless(command,args):
         return {'exported':str(Path(args[1]).resolve())}
     if command=='settings' and args[:1]==['import']:
         if len(args)<2:raise ValueError('用法：settings import <文件>')
-        if is_running():raise RuntimeError('程序正在运行，请先退出再导入设置')
+        from PySide6.QtCore import QLockFile
         from config_io import import_configuration
         from storage import save_settings
-        save_settings(import_configuration(args[1]))
+        data_dir=_data_dir();data_dir.mkdir(parents=True,exist_ok=True)
+        lock=QLockFile(str(data_dir/'application.lock'))
+        if not lock.tryLock(0):raise RuntimeError('程序正在运行，请先退出再导入设置')
+        try:
+            if is_running():raise RuntimeError('程序正在运行，请先退出再导入设置')
+            save_settings(import_configuration(args[1]))
+        finally:
+            lock.unlock()
         return {'imported':str(Path(args[1]).resolve())}
     if command=='session' and args[:1]==['export']:
         if len(args)<3:raise ValueError('用法：session export <会话ID> <文件>')
@@ -154,7 +203,8 @@ def headless(command,args):
 
 
 def _import_srt(path):
-    from storage import History
+    from storage import History,utc_now
+    import uuid
     text=Path(path).read_text('utf-8-sig')
     cues=[]
     for block in re.split(r'\r?\n\r?\n+',text.strip()):
@@ -163,9 +213,9 @@ def _import_srt(path):
         if timing is None:continue
         match=re.match(r'(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)',lines[timing])
         if not match:continue
-        values=[int(value) for value in match.groups()]
-        start=values[0]*3600000+values[1]*60000+values[2]*1000+values[3]
-        end=values[4]*3600000+values[5]*60000+values[6]*1000+values[7]
+        g=match.groups()
+        start=int(g[0])*3600000+int(g[1])*60000+int(g[2])*1000+int((g[3]+'000')[:3])
+        end=int(g[4])*3600000+int(g[5])*60000+int(g[6])*1000+int((g[7]+'000')[:3])
         body=lines[timing+1:]
         if not body:continue
         cues.append((body[0],' '.join(body[1:]).strip(),start,end))
@@ -173,9 +223,15 @@ def _import_srt(path):
     history=History()
     try:
         sid=history.create_session(Path(path).stem,{'name':'命令行导入','model':'import'})
-        for source,translation,start,end in cues:
-            ident=history.add(sid,source,start,end,'done' if translation else 'disabled')
-            if translation:history.update(ident,'done',translation)
+        now=utc_now()
+        with history.db:
+            for seq,(source,translation,start,end) in enumerate(cues,1):
+                s_ms=max(0,int(start));e_ms=max(s_ms+200,int(end))
+                history.db.execute(
+                    'INSERT INTO segments (id,session_id,seq,created_at,start_ms,end_ms,en,zh,status,error,uncertain) '
+                    'VALUES (?,?,?,?,?,?,?,?,?,?,0)',
+                    (uuid.uuid4().hex,sid,seq,now,s_ms,e_ms,source,translation,'done' if translation else 'disabled',''))
+        history.finish(sid)
         return {'session':sid,'cues':len(cues)}
     finally:history.close()
 
@@ -199,21 +255,49 @@ def dispatch(argv):
         if args[0]=='list':return headless(command,args)
         if not is_running():raise RuntimeError('程序未在运行，无法执行该命令')
         return send(command,args)
+    if command in ('model','language','file-model','file-language','target') and not args:
+        raise ValueError(f'用法：{command} <值>')
     if command in LIVE_COMMANDS:
         if not is_running():raise RuntimeError('程序未在运行，无法执行该命令')
         return send(command,args)
     return headless(command,args)
 
 
+def _wrap_std_handle(std_id):
+    """Wrap an inherited Windows pipe/file stdout or stderr handle as UTF-8 text."""
+    import ctypes,msvcrt
+    kernel32=ctypes.windll.kernel32
+    kernel32.GetStdHandle.argtypes=[ctypes.c_int]
+    kernel32.GetStdHandle.restype=ctypes.c_void_p
+    kernel32.GetFileType.argtypes=[ctypes.c_void_p]
+    kernel32.GetFileType.restype=ctypes.c_uint
+    handle=kernel32.GetStdHandle(std_id)
+    invalid=ctypes.c_void_p(-1).value
+    if not handle or handle==invalid:return None
+    file_type=kernel32.GetFileType(handle)
+    if file_type not in (1,2,3):return None # DISK, CHAR, PIPE
+    try:
+        fd=msvcrt.open_osfhandle(handle,os.O_WRONLY)
+        return os.fdopen(fd,'w',encoding='utf-8',errors='replace',closefd=False)
+    except OSError:return None
+
+
 def attach_console():
-    """Give a windowless executable a console so PowerShell sees the output."""
+    """Preserve redirected pipes; attach a console only when no stdout handle exists."""
     if sys.stdout is not None and not getattr(sys,'frozen',False):return
+    if os.name=='nt':
+        out_stream=_wrap_std_handle(-11) if sys.stdout is None else sys.stdout
+        err_stream=_wrap_std_handle(-12) if sys.stderr is None else sys.stderr
+        if out_stream is not None:
+            sys.stdout=out_stream
+            if err_stream is not None:sys.stderr=err_stream
+            return
     import ctypes
     kernel32=ctypes.windll.kernel32
     if not kernel32.AttachConsole(-1):kernel32.AllocConsole()
     for name in ('stdout','stderr'):
-        try:setattr(sys,name,open('CONOUT$','w',encoding='utf-8',errors='replace',closefd=False))
-        except OSError:pass
+        try:setattr(sys,name,open('CONOUT$','w',encoding='utf-8',errors='replace'))
+        except (OSError,ValueError):pass
 
 
 def main(argv):

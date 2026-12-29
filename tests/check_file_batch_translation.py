@@ -203,6 +203,11 @@ custom_budget = provider_budgets(custom_off)
 assert custom_budget['target'] < 2000
 assert 0 < custom_budget['target'] <= custom_budget['source'] <= 2800
 assert custom_budget['before'] <= 500 and custom_budget['after'] <= 300
+custom_capped = dict(custom, extra={'max_completion_tokens': 8192})
+cap_capped = reasoning_capability(custom_capped)
+assert cap_capped['max_output'] == 8192 and cap_capped['context_tokens'] >= 8192 + 4096
+_, _, body_capped = structured_request_payload(custom_capped, 'system', '{}', 4096, key='k')
+assert body_capped['max_completion_tokens'] == 4096 and 'max_tokens' not in body_capped
 # A tighter provider buys source room for the target before optional context.
 import file_batch_translation as file_batch_module
 real_capability = file_batch_module.reasoning_capability

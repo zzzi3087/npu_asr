@@ -39,7 +39,19 @@ root=Path(folder.name);audio=root/'fixture.wav';audio.write_bytes(b'fake')
 save_settings(default_settings()|{'translate':True})
 
 # Headless commands work without the app.
-assert command_line.dispatch(['help'])['commands']
+help_doc=command_line.dispatch(['help'])
+assert help_doc['commands'] and help_doc['models'] and help_doc['languages']
+assert help_doc['exit_codes']['0']=='success' and 'envelope' in help_doc
+assert 'settings-apply' not in command_line.LIVE_COMMANDS
+pipe_a=command_line.socket_name()
+old_data=os.environ.get('PARAKEET_DATA_DIR')
+os.environ['PARAKEET_DATA_DIR']=str(Path(folder.name)/'other-data')
+import importlib,app_paths
+importlib.reload(app_paths)
+pipe_b=command_line.socket_name()
+os.environ['PARAKEET_DATA_DIR']=old_data
+importlib.reload(app_paths)
+assert pipe_a!=pipe_b, 'command pipe must isolate per PARAKEET_DATA_DIR'
 headless=command_line.dispatch(['status'])
 assert headless['running'] is False and headless['version']
 assert command_line.dispatch(['files','list'])=={'jobs':[]}
@@ -84,7 +96,9 @@ assert imported['cues']==1 and w.history.session(imported['session'])
 assert call(['session','list'])['sessions']
 
 # Unknown commands and missing arguments fail with a message, never silently.
-for bad in (['nope'],['files'],['settings','import']):
+for bad in (['nope'],['files'],['settings','import'],['settings-apply'],
+            ['model'],['language'],['file-model'],['file-language'],['target'],
+            ['session','list','abc'],['session','list','0']):
     try:
         command_line.dispatch(bad);raise AssertionError('accepted '+' '.join(bad))
     except (ValueError,RuntimeError):pass
@@ -92,6 +106,6 @@ try:
     call(['capture','start']);raise AssertionError('capture started without a ready worker')
 except RuntimeError as error:assert 'NPU' in str(error)
 w.request_quit();settle(500)
-print(json.dumps({'headless_status_and_settings':True,'settings_export_excludes_keys':True,
-    'live_state_and_controls':True,'queue_commands':True,'history_export_import':True,
-    'invalid_commands_rejected':True,'no_credential_access':True}))
+print(json.dumps({'headless_status_and_settings':True,'structured_help':True,'pipe_isolated_by_data_dir':True,
+    'settings_export_excludes_keys':True,'live_state_and_controls':True,'queue_commands':True,
+    'history_export_import':True,'invalid_commands_rejected':True,'no_credential_access':True}))

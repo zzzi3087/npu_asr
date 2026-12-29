@@ -1,6 +1,7 @@
 """User-scoped local activation, so reopening the EXE restores a hidden window."""
 import hashlib
-from PySide6.QtCore import QObject
+import time
+from PySide6.QtCore import QObject,QTimer
 from PySide6.QtNetwork import QLocalServer,QLocalSocket
 from app_paths import DATA
 
@@ -13,14 +14,26 @@ def activate_existing(name=None):
     socket=QLocalSocket();socket.connectToServer(name or activation_name())
     if not socket.waitForConnected(1000):return False
     socket.write(b'SHOW');socket.flush()
-    if socket.bytesToWrite():socket.waitForBytesWritten(500)
-    acknowledged=socket.waitForReadyRead(1200) and bytes(socket.readAll())==b'OK'
+    write_deadline=time.monotonic()+0.5
+    while socket.bytesToWrite() and time.monotonic()<write_deadline:
+        remaining=max(1,int((write_deadline-time.monotonic())*1000))
+        if not socket.waitForBytesWritten(remaining):break
+    received=bytearray()
+    read_deadline=time.monotonic()+1.2
+    while len(received)<2 and time.monotonic()<read_deadline:
+        if socket.bytesAvailable():
+            received.extend(bytes(socket.readAll()))
+            continue
+        remaining=max(1,int((read_deadline-time.monotonic())*1000))
+        if not socket.waitForReadyRead(remaining):break
+    acknowledged=bytes(received)==b'OK'
     socket.disconnectFromServer();return bool(acknowledged)
 
 
 class InstanceActivation(QObject):
     def __init__(self,window,name=None):
-        super().__init__(window);self.window=window;self.name=name or activation_name();self.clients=set()
+        super().__init__(window);self.window=window;self.name=name or activation_name()
+        self.clients=set();self._handled=set();self._timers={}
         self.server=QLocalServer(self)
         self.server.setMaxPendingConnections(4)
         self.server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
@@ -31,19 +44,38 @@ class InstanceActivation(QObject):
 
     def accept(self):
         while self.server.hasPendingConnections():
-            socket=self.server.nextPendingConnection();socket.setReadBufferSize(16);self.clients.add(socket)
+            socket=self.server.nextPendingConnection()
+            if len(self.clients)>=16:
+                socket.abort();socket.deleteLater();continue
+            socket.setReadBufferSize(16);self.clients.add(socket)
+            timer=QTimer(self,singleShot=True,interval=2000)
+            timer.timeout.connect(lambda s=socket:s.abort())
+            self._timers[socket]=timer;timer.start()
             socket.readyRead.connect(lambda s=socket:self.receive(s))
             socket.disconnected.connect(lambda s=socket:self.disconnected(s))
             if socket.bytesAvailable():self.receive(socket)
+            elif socket.state()!=QLocalSocket.LocalSocketState.ConnectedState:
+                self.disconnected(socket)
 
     def receive(self,socket):
+        if socket in self._handled:return
         if bytes(socket.peek(4))==b'SHOW':
-            socket.readAll();self.window.restore_from_tray();socket.write(b'OK');socket.flush();socket.disconnectFromServer()
-        elif socket.bytesAvailable()>=4:socket.disconnectFromServer()
+            self._handled.add(socket)
+            socket.readAll()
+            socket.write(b'OK');socket.flush();socket.disconnectFromServer()
+            QTimer.singleShot(0,self.window,self.window.restore_from_tray)
+        elif socket.bytesAvailable()>=4:
+            self._handled.add(socket);socket.disconnectFromServer()
 
     def disconnected(self,socket):
-        self.clients.discard(socket);socket.deleteLater()
+        timer=self._timers.pop(socket,None)
+        if timer is not None:timer.stop();timer.deleteLater()
+        self._handled.discard(socket)
+        if socket in self.clients:
+            self.clients.discard(socket);socket.deleteLater()
 
     def close(self):
         for socket in tuple(self.clients):socket.abort()
+        for timer in tuple(self._timers.values()):timer.stop();timer.deleteLater()
+        self._timers.clear();self._handled.clear()
         self.server.close()

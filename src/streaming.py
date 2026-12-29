@@ -9,6 +9,7 @@ import onnxruntime as ort
 from segmentation import SentenceAssembler,endpoint_samples,confirmation_wait as normalize_confirmation_wait
 from text_rules import normalized,terminal,complete_text,sentence_boundary,sentence_spans,rule_language,SMALL_NUMBERS,TENS
 from final_delivery import FinalDeliveryGate,forced_delivery
+from boundary_scoring import prosody_hint
 from audio_gain import DynamicGain,quiet_gain
 from model_manager import model_file
 
@@ -228,7 +229,7 @@ class Recognizer:
         # Latest unstable tail from Timeline.update; it is pending recognized
         # speech but has not reached SentenceAssembler yet.
         self.pending_preview=[]
-        self.pauses = deque(maxlen=128)
+        self.pauses = deque(maxlen=256)
         self.pause_start = None
         self.last_voice_clock = 0
         self.last_preview = ''
@@ -350,7 +351,7 @@ class Recognizer:
             if config is not self._last_config:self.agc.configure(config);self._last_config=config
         block=self.agc.process(block,speech)
         if speech:
-            if self.pause_start is not None and self.clock-self.pause_start>=5120:
+            if self.pause_start is not None and self.clock-self.pause_start>=2560:
                 self.pauses.append((self.pause_start/16000,self.clock/16000))
             self.pause_start = None
             self.last_voice_clock = self.clock+len(block)
@@ -453,9 +454,15 @@ class Recognizer:
             preview = [(word,self.base/16000+stamp) for word,stamp in result['words'] if stamp >= cutoff]
         self.pending_preview=preview
         hypothesis,ends=timed_hypothesis(result,self.base/16000)
+        prosody=None
+        if (not final and self.pauses and self.size>=16000
+                and len(self.segmenter.words)+len(new)>=14):
+            pause_start=self.pauses[-1][0]-self.base/16000
+            if pause_start>=0.5:
+                prosody=prosody_hint(self.audio,max(0.,pause_start-.85),pause_start)
         events = self.segmenter.update(new,hypothesis,self.clock/16000,uncertain=self.timeline.last_forced,
             final=stop,acoustic_end=final,idle=(self.clock-self.last_voice_clock)/16000,pauses=self.pauses,ends=ends,
-            agreed_through=self.timeline.agreed_through)
+            agreed_through=self.timeline.agreed_through,prosody=prosody)
         for event in events:self.commit(event)
         # The deadline stays expired through blocking inference and fires now
         # that the worker can process the available result.

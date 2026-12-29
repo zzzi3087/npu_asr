@@ -29,6 +29,7 @@ def load_pack(code):
     try:
         data=json.loads(path.read_text('utf-8-sig'))
     except (ValueError,OSError):return {}
+    if not isinstance(data,dict):return {}
     return {str(key):str(value) for key,value in data.items() if isinstance(value,str)}
 
 

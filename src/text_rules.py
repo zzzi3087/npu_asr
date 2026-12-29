@@ -5,7 +5,12 @@ from functools import lru_cache
 
 SMALL_NUMBERS=dict(zip('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(),range(20)))
 TENS=dict(zip('twenty thirty forty fifty sixty seventy eighty ninety'.split(),range(20,100,10)))
-ABBREVIATIONS=frozenset('mr mrs ms dr prof sr jr st mt vs etc e.g i.e fig figs eq eqs sec secs ref refs vol pp p cf al et no nos inc ltd co corp dept approx est ca a.m p.m u.s u.k ph.d'.split())
+ABBREVIATIONS=frozenset('mr mrs ms dr prof sr jr st mt vs etc e.g i.e fig figs eq eqs sec secs ref refs vol pp p cf al et no nos inc ltd co corp dept approx est ca a.m p.m u.s u.k ph.d ed eds rev gen gov sen rep col maj capt ave blvd rd resp incl excl vgl evtl ggf inkl bzgl chap av ap'.split())
+# Abbreviations that legitimately close a sentence when followed by a clear new
+# sentence start. Without right context (e.g. terminal('U.S.')), they stay
+# non-terminal to preserve existing abbreviation guards.
+SENTENCE_END_ABBREVIATIONS=frozenset('etc u.s u.k ph.d a.m p.m inc ltd co corp sr jr al'.split())
+EXTRA_ABBREVIATIONS=frozenset({'bzw','usw','abb','nr','z.b','u.a','d.h','sra','srta','mme','mlle','p.ej','т.е','т.д','рис'})
 DANGLING=frozenset(('a an the of to for with from at by in on into onto about over under between through and or but because if when while although whether which that whose than as this these those my your his her our their would could should will can may might must not is are was were am be been being has have had do does did just very also so more less per plus minus times aged approximately roughly equals').split())
 STARTERS=frozenset('i you he she it we they this that these those there here however meanwhile therefore furthermore finally now then well yes no okay ok but and so'.split())
 STARTERS|=frozenset('il le la les un une nous vous ils elles ce cette cela es wir sie das der die ich dies el los las esto eso una yo él ella ellos ellas eu ele ela os as isso questo questa noi voi loro это он она они мы вы я αυτό αυτή εμείς det vi'.split())
@@ -20,6 +25,7 @@ LANGUAGE_TAILS={
     'Greek':frozenset('και ή το η τα της του των με σε από για είναι'.split()),
     'Dutch':frozenset('een en het van voor dat met zijn de is'.split()),
     'Swedish':frozenset('och eller att är av med för det en ett'.split()),
+    'Korean':frozenset('그리고 하지만 그러나 또는 그런데 그래서 때문에'.split()),
 }
 # Never union language-specific exclusions in automatic mode: German verbs can
 # end subordinate clauses, and words such as "die", "as" and "in" overlap.
@@ -45,15 +51,38 @@ ENGLISH_SUBJECTS=frozenset('i you he she it we they this that these those there'
 ENGLISH_WH=frozenset('what who whom where which how'.split())
 ENGLISH_FINITE=frozenset('is are was were has have had can could will would shall should may might must does do did'.split())
 END_MARKS='.?!。！？؟۔।॥'
-CLAUSE_STARTERS=frozenset('but however meanwhile therefore yet'.split())
+CLAUSE_STARTERS=frozenset('but however meanwhile therefore yet and or so then'.split())
+# Lowercase continuation starters used when deciding whether a period cut in
+# historical captions is likely a false split.
+MERGE_CONJUNCTIONS=frozenset('and but or so yet nor because which who whom whose that while although though unless until if when where as und aber oder denn weil dass obwohl wenn et mais ou donc car parce que y pero o porque que e ma o perché che'.split())
 DEPENDENT=frozenset('if when while although because unless whether before after until since'.split())
 CONTINUATIONS=frozenset('of to for with from at by in on into onto about which whose than as that and or because if when while although whether known including excluding using based called'.split())
-UNITS=frozenset('percent percentage dollars euros pounds ev kev mev gev tev pev mev/c gev/c gev/c² gev/c^2 hz khz mhz ghz kg g mg km m cm mm nm s ms ns k kelvin joules joule watts watt tesla parsecs mpc kpc'.split())
+UNITS=frozenset('percent percentage dollars euros pounds ev kev mev gev tev pev mev/c gev/c gev/c² gev/c^2 hz khz mhz ghz kg g mg km m cm mm nm s ms ns sec secs min mins hr hrs k kelvin joules joule watts watt tesla parsecs mpc kpc m/s km/h cm/s mm/s db volts volt amps amp ohms ohm pa kpa mpa bar mol bits bytes kb mb gb tb px fps °c °f'.split())
 NUMBER_WORDS=frozenset(SMALL_NUMBERS)|frozenset(TENS)|frozenset('hundred thousand million billion trillion point'.split())|UNITS
 SHORT_REPLIES=frozenset(('yes','no','okay','ok','thanks','thank you','good morning','good afternoon','good evening','good night',
     'of course','all right','that is right',"that's right",'i agree','i understand','i see',"let's go",'sorry','sure','hello','hi'))
+CHINESE_COMPLETE_REPLIES=frozenset(('好的','是的','不是','可以的','对的','没错的','我在','他在','她在','都在','没问题','没事的','行吧','可以','是的啊','好啊'))
+_CHINESE_INCOMPLETE_TAIL=re.compile(r'(?:因为|由于|如果|虽然|以及|或者|但是|关于|对于|通过|大约|约为|等于|例如|包括|之所以|并且|而且|然而|的|和|与|在|是|把|被)[，、。！？.!?]*$')
+_JAPANESE_INCOMPLETE_TAIL=re.compile(r'(?:または|および|そして|けれど|ながら|ので|のに|から|けど|[はがをにのでともへて])[、。！？.!?]*$')
+_LIST_MARKER=re.compile(r'^(?:\d{1,3}|[a-zA-Z])[.)]$')
+UNIT_RE=re.compile(r'[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]|[^\s\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]+')
 CLOSERS='"\'”’)]}」』》»›'
 STRIP='.,!?;:…。！？；：，、“”"()[]{}「」『』《》«»‹›؟۔।॥;'
+
+
+def is_cjk_char(char):
+    return bool(char) and ('\u3400'<=char<='\u9fff' or '\u3040'<=char<='\u30ff' or '\uac00'<=char<='\ud7af')
+
+
+def is_cjk_text(text):
+    units=UNIT_RE.findall(text or '')
+    return bool(units) and sum(is_cjk_char(u[0]) for u in units)>len(units)/2
+
+
+@lru_cache(maxsize=2048)
+def unit_count(text):
+    """Count display/boundary units: CJK characters individually, spaced words once."""
+    return len(UNIT_RE.findall(text)) if text else 0
 
 
 @lru_cache(maxsize=4096)
@@ -71,6 +100,28 @@ def normalized(word):
     return ''.join(parts) or plain(word)
 
 
+def is_strong_abbreviation(text):
+    """True for abbreviations that almost never close a sentence (e.g. Dr., Eq.)."""
+    clean=text.rstrip(CLOSERS)
+    if not clean or clean[-1]!='.':return False
+    bare=clean[:-1].casefold()
+    if bare in SENTENCE_END_ABBREVIATIONS:return False
+    return bare in ABBREVIATIONS or bare in EXTRA_ABBREVIATIONS or (len(bare)==1 and bare.isalpha())
+
+
+def _is_sentence_end_after_abbreviation(next_text,language='auto'):
+    right=next_text.lstrip()
+    if not right:return False
+    if is_cjk_char(right[0]):return True
+    words=right.split()
+    first=words[0];key=plain(first)
+    if not key or key in CONTINUATIONS or key in UNITS:return False
+    if language=='English':
+        if independent_english_start(right):return True
+        return first[:1].isupper() and len(words)>=2 and key in STARTERS
+    return first[:1].isupper() and len(words)>=2 and key in STARTERS
+
+
 @lru_cache(maxsize=2048)
 def terminal(text,next_text='',language='auto'):
     clean=text.rstrip(CLOSERS)
@@ -80,7 +131,9 @@ def terminal(text,next_text='',language='auto'):
     if clean.endswith(('...','…')):return ''
     if clean[-1]!='.':return clean[-1]
     bare=clean[:-1].casefold()
-    if bare in ABBREVIATIONS or bare in {'bzw','usw','abb','nr','z.b','u.a','d.h','sra','srta','mme','mlle','p.ej','т.е','т.д','рис'} or re.fullmatch(r'(?:[^\W\d_]\.)+[^\W\d_]?',bare):return ''
+    if bare in SENTENCE_END_ABBREVIATIONS:
+        return '.' if next_text and _is_sentence_end_after_abbreviation(next_text,language) else ''
+    if bare in ABBREVIATIONS or bare in EXTRA_ABBREVIATIONS or re.fullmatch(r'(?:[^\W\d_]\.)+[^\W\d_]?',bare):return ''
     if len(bare)==1 and bare.isalpha():return ''
     if re.search(r'https?://|www\.|@',clean,re.I):return ''
     if re.fullmatch(r'[\d,.]+',bare) and next_text and (plain(next_text)[:1].isdigit() or plain(next_text) in UNITS):return ''
@@ -111,7 +164,8 @@ def rule_language(text,language='auto'):
     if re.search(r'[\u3400-\u9fff]',text):return 'Chinese'
     if re.search(r'[\u0370-\u03ff]',text):return 'Greek'
     if re.search(r'[\u0400-\u04ff]',text):return 'Ukrainian' if re.search('[іїєґІЇЄҐ]',text) else 'Russian'
-    if re.search(r'[\u0600-\u06ff\u0900-\u097f\uac00-\ud7af]',text):return 'generic'
+    if re.search(r'[\uac00-\ud7af]',text):return 'Korean'
+    if re.search(r'[\u0600-\u06ff\u0900-\u097f]',text):return 'generic'
     tokens=text.split();tokens=tokens if len(tokens)<=48 else tokens[:24]+tokens[-24:]
     scores={}
     for token in tokens:
@@ -146,8 +200,18 @@ def complete_text(text,language='English'):
     while lowered and lowered[-1] in {'uh','um','er','erm','hmm'}:lowered.pop()
     if not lowered:return False
     language=rule_language(text,language)
-    if dangling_tail(lowered,language) or open_delimiters(text):return False
-    if re.search(r'(?:因为|由于|如果|虽然|以及|或者|但是|关于|对于|通过|大约|约为|等于|例如|包括|的|和|与|在|是|把|被)[，、。！？.!?]*$',text):return False
+    # Complete questions/exclamations may legitimately end on a demonstrative
+    # object ("Should we publish this?", "Look at that!").
+    stripped=text.strip()
+    end_ch=stripped.rstrip(CLOSERS)[-1:] if stripped.rstrip(CLOSERS) else ''
+    allow_demo_end=(language=='English' and end_ch in ('?','!') and len(lowered)>=3
+                    and lowered[-1] in {'this','that','these','those'})
+    if (not allow_demo_end and dangling_tail(lowered,language)) or open_delimiters(text):return False
+    if _CHINESE_INCOMPLETE_TAIL.search(stripped):
+        if not (stripped.endswith(('。','！','？')) and stripped.rstrip('。！？') in CHINESE_COMPLETE_REPLIES):
+            return False
+    if language=='Japanese' and _JAPANESE_INCOMPLETE_TAIL.search(stripped):
+        return False
     if language=='English' and lowered[0] in DEPENDENT and not any(',' in t or ';' in t for t in tokens[:-1]):return False
     return True
 
@@ -166,17 +230,31 @@ def independent_english_start(right):
     return False
 
 
+def independent_sentence_start(right,language='English'):
+    """Conservative cross-language check for a clear new-sentence start."""
+    text=(right or '').lstrip()
+    if not text:return False
+    language=rule_language(text,language)
+    if language=='English':return independent_english_start(text)
+    if is_cjk_char(text[0]):return text[0] not in '，、。！？；：.,!?;:'
+    words=text.split()[:6]
+    if not words:return False
+    first=plain(words[0])
+    return bool(words[0][:1].isupper() and first in STARTERS and first not in CONTINUATIONS)
+
+
 def joins_continuation(left,right,language='English'):
     """Protect units, dependent phrases and title-cased multiword names."""
-    if not left or not right:return False
-    a,b=left.split()[-1],right.split()[0]
+    left_words=left.split();right_words=right.split()
+    if not left_words or not right_words:return False
+    a,b=left_words[-1],right_words[0]
     language=rule_language(left+' '+right,language)
-    tokens=[plain(t) for t in left.split() if plain(t)]
+    tokens=[plain(t) for t in left_words if plain(t)]
     if tokens and dangling_tail(tokens,language):return True
     if language=='English' and plain(b) in CONTINUATIONS:
         # "With care" may continue a phrase; "In this trial, we ..." starts a
         # new clause. Inspect bounded right context instead of one word alone.
-        following=right.split()[:8]
+        following=right_words[:8]
         independent=(independent_english_start(right) or
             (plain(b) not in {'that','which','whose','because','if','when','while','although','whether'}
                 and b[:1].isupper() and len(following)>=4 and any(plain(t) in ENGLISH_SUBJECTS for t in following[1:])))
@@ -188,19 +266,26 @@ def joins_continuation(left,right,language='English'):
 
 def sentence_boundary(left,right='',language='English'):
     """One boundary policy for timed and text-only models."""
-    language=rule_language(left+' '+right,language)
-    token=left.split()[-1] if left.split() else ''
+    stripped=left.strip()
+    if not stripped:return ''
+    if _LIST_MARKER.fullmatch(stripped):return ''
+    language=rule_language(stripped+' '+right,language)
+    token=stripped.split()[-1]
     following=right.split(maxsplit=1)[0] if right else ''
     mark=terminal(token,following,language)
+    if not mark and right:
+        # Pass full right context so sentence-closing abbreviations like "U.S."
+        # or "etc." can release a sentence before an independent next sentence.
+        mark=terminal(token,right.lstrip(),language)
     if not mark:return ''
-    if not complete_text(left,language):
+    if not complete_text(stripped,language):
         # Spoken explanations can start with "because". A clearly independent
         # next sentence must not keep that completed explanation in preview.
-        parts=left.split(maxsplit=1)
+        parts=stripped.split(maxsplit=1)
         explanation=(language=='English' and len(parts)==2 and plain(parts[0])=='because'
             and independent_english_start(right) and complete_text(parts[1],language))
         if not explanation:return ''
-    if mark=='.' and right and joins_continuation(left,right,language):return ''
+    if mark=='.' and right and joins_continuation(stripped,right,language):return ''
     return mark
 
 

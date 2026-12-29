@@ -201,7 +201,8 @@ class Engine:
             # A punctuation token can arrive during trailing silence. Preserve
             # its text without extending the last spoken word to that silence.
             lexical=any(char.isalnum() for char in piece)
-            if words and not lexical:
+            opener=piece.startswith('▁') and piece.lstrip('▁') in ('(','[','{','“','‘','"')
+            if words and not lexical and not opener:
                 words[-1][0]+=piece.replace('▁',' ');continue
             if stamp>=audio_seconds:continue
             if piece.startswith('▁') or not words:

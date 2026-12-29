@@ -80,8 +80,18 @@ def load_settings(directory=DATA):
     saved={}
     path = Path(directory) / 'settings.json'
     if path.exists():
-        saved = json.loads(path.read_text('utf-8'))
+        try:
+            loaded = json.loads(path.read_text('utf-8'))
+            if isinstance(loaded, dict):
+                saved = loaded
+        except (ValueError, OSError, TypeError):
+            saved = {}
         defaults.update({k: v for k, v in saved.items() if k in defaults})
+    profiles = defaults.get('profiles')
+    valid_profiles = [p for p in profiles if isinstance(p, dict) and p.get('id')] if isinstance(profiles, list) else []
+    defaults['profiles'] = valid_profiles or default_settings()['profiles']
+    if defaults.get('selected_profile') not in {p['id'] for p in defaults['profiles']}:
+        defaults['selected_profile'] = defaults['profiles'][0]['id']
     defaults['colors']=normalize_colors(migrate_colors(defaults.get('colors')))
     defaults['theme']=normalize_theme(defaults.get('theme'))
     defaults['typography']=normalize_typography(defaults.get('typography'))
@@ -139,8 +149,18 @@ def save_settings(settings, directory=DATA):
         if profile.get('reasoning') not in ('auto','off','low','medium','high','max'):
             profile['reasoning']='auto'
     temp = directory / 'settings.json.tmp'
-    temp.write_text(json.dumps(clean, ensure_ascii=False, indent=2), 'utf-8')
-    temp.replace(directory / 'settings.json')
+    try:
+        with temp.open('w', encoding='utf-8') as handle:
+            handle.write(json.dumps(clean, ensure_ascii=False, indent=2))
+            handle.flush()
+            os.fsync(handle.fileno())
+        temp.replace(directory / 'settings.json')
+    except BaseException:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 class History:
@@ -151,6 +171,7 @@ class History:
         self.db = sqlite3.connect(path, timeout=5)
         self.db.row_factory = sqlite3.Row
         self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.execute('PRAGMA synchronous=NORMAL')
         self.db.execute('PRAGMA foreign_keys=ON')
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS sessions (
@@ -170,6 +191,7 @@ class History:
             CREATE TABLE IF NOT EXISTS segment_backups (
                 id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
                 created_at TEXT NOT NULL, payload TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS segment_backups_session ON segment_backups(session_id, created_at DESC);
             CREATE TABLE IF NOT EXISTS file_sessions (
                 session_id TEXT PRIMARY KEY REFERENCES sessions(id), created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS batch_runs (
@@ -235,14 +257,18 @@ class History:
 
     def add(self, sid, en, start_ms, end_ms, status='queued', uncertain=False,metadata=None):
         ident = uuid.uuid4().hex
+        start = max(0, int(start_ms))
+        end = max(start + 200, int(end_ms))
+        meta = metadata or {}
         with self.db:
             seq = self.db.execute('SELECT COALESCE(MAX(seq),0)+1 FROM segments WHERE session_id=?', (sid,)).fetchone()[0]
-            self.db.execute('INSERT INTO segments (id,session_id,seq,created_at,start_ms,end_ms,en,zh,status,error,uncertain) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-                (ident,sid,seq,utc_now(),max(0,int(start_ms)),max(int(start_ms)+200,int(end_ms)),en,'',status,'',int(uncertain)))
-            if metadata:
-                self.db.execute('UPDATE segments SET asr_model=?,source_language=?,target_language=?,timing=? WHERE id=?',
-                    (metadata.get('asr_model','parakeet'),metadata.get('source_language','English'),metadata.get('target_language','简体中文'),
-                     'approximate' if metadata.get('approximate_timestamps') else 'word',ident))
+            self.db.execute('''INSERT INTO segments
+                (id,session_id,seq,created_at,start_ms,end_ms,en,zh,status,error,uncertain,asr_model,source_language,target_language,timing)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                (ident,sid,seq,utc_now(),start,end,en,'',status,'',int(uncertain),
+                 meta.get('asr_model','parakeet'),meta.get('source_language','English'),
+                 meta.get('target_language','简体中文'),
+                 'approximate' if meta.get('approximate_timestamps') else 'word'))
         return ident
 
     def update(self, ident, status, zh='', error=''):
@@ -267,22 +293,114 @@ class History:
                     (uuid.uuid4().hex,sid,utc_now(),json.dumps(backup,ensure_ascii=False)))
         return backup
 
+    def apply_resegment(self,sid,plan):
+        """Apply merge groups and row splits atomically with one undo backup."""
+        merges=plan.get('merges') or []
+        splits=plan.get('splits') or []
+        if not merges and not splits:return []
+        backup=[]
+        with self.db:
+            for group in merges:
+                rows=[dict(row) for row in group['rows']]
+                backup.append(rows)
+                first=rows[0];last=rows[-1]
+                self.db.execute('UPDATE segments SET en=?,start_ms=?,end_ms=?,zh=?,status=?,error=?,uncertain=? WHERE id=?',
+                    (group['text'],first['start_ms'],max(int(last['end_ms']),int(first['start_ms'])+200),
+                     '','queued','',int(bool(group.get('uncertain'))),first['id']))
+                for row in rows[1:]:
+                    self.db.execute('DELETE FROM segments WHERE id=?',(row['id'],))
+            if splits:
+                # Track full ordered replacement so restore_backup puts back the
+                # original rows and unique seq numbers without collisions.
+                current_rows=[dict(row) for row in self.db.execute(
+                    'SELECT * FROM segments WHERE session_id=? ORDER BY seq',(sid,))]
+                split_map={item['row']['id']:item['parts'] for item in splits}
+                ordered=[]
+                for original in current_rows:
+                    parts=split_map.get(original['id'])
+                    if not parts:
+                        ordered.append(('keep',original))
+                        continue
+                    created=[original['id']]
+                    for idx,part in enumerate(parts):
+                        if idx==0:
+                            ordered.append(('update',original,part,original['id']))
+                        else:
+                            new_id=uuid.uuid4().hex
+                            created.append(new_id)
+                            ordered.append(('insert',original,part,new_id))
+                    backup.append({'kind':'split','original':original,'created_ids':created})
+                # Shift existing seq negative first to satisfy UNIQUE(session_id, seq).
+                self.db.execute('UPDATE segments SET seq = -seq - 1 WHERE session_id=?',(sid,))
+                for new_seq,entry in enumerate(ordered,1):
+                    if entry[0]=='keep':
+                        self.db.execute('UPDATE segments SET seq=? WHERE id=?',(new_seq,entry[1]['id']))
+                    elif entry[0]=='update':
+                        _,original,part,ident=entry
+                        self.db.execute(
+                            'UPDATE segments SET seq=?,en=?,start_ms=?,end_ms=?,zh=?,status=?,error=?,uncertain=?,timing=? WHERE id=?',
+                            (new_seq,part['text'],part['start_ms'],part['end_ms'],'','queued','',
+                             int(bool(part.get('uncertain'))),part.get('timing','approximate'),ident))
+                    else:
+                        _,original,part,ident=entry
+                        self.db.execute(
+                            'INSERT INTO segments (id,session_id,seq,created_at,start_ms,end_ms,en,zh,status,error,uncertain,provider,model,asr_model,source_language,target_language,timing) '
+                            'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                            (ident,original['session_id'],new_seq,original['created_at'],
+                             part['start_ms'],part['end_ms'],part['text'],'','queued','',
+                             int(bool(part.get('uncertain'))),original.get('provider',''),
+                             original.get('model',''),original.get('asr_model','parakeet'),
+                             original.get('source_language','English'),
+                             original.get('target_language','简体中文'),
+                             part.get('timing','approximate')))
+            if backup:
+                self.db.execute('INSERT INTO segment_backups (id,session_id,created_at,payload) VALUES (?,?,?,?)',
+                    (uuid.uuid4().hex,sid,utc_now(),json.dumps(backup,ensure_ascii=False)))
+        return backup
+
     def latest_backup(self,sid):
-        row=self.db.execute('SELECT * FROM segment_backups WHERE session_id=? ORDER BY created_at DESC LIMIT 1',(sid,)).fetchone()
+        row=self.db.execute('SELECT * FROM segment_backups WHERE session_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1',(sid,)).fetchone()
         return dict(row) if row else None
 
     def restore_backup(self,sid,backup_id):
-        """Put every original row back exactly as it was before the merge."""
+        """Put every original row back exactly as it was before re-segmentation."""
         row=self.db.execute('SELECT payload FROM segment_backups WHERE id=? AND session_id=?',(backup_id,sid)).fetchone()
         if not row:return False
-        groups=json.loads(row['payload'])
+        entries=json.loads(row['payload'])
         with self.db:
-            for rows in groups:
-                self.db.execute('DELETE FROM segments WHERE id=?',(rows[0]['id'],))
-                for original in rows:
+            has_split=any(isinstance(entry,dict) and entry.get('kind')=='split' for entry in entries)
+            if has_split:
+                self.db.execute('UPDATE segments SET seq = -seq - 1 WHERE session_id=?',(sid,))
+            for entry in entries:
+                if isinstance(entry,dict) and entry.get('kind')=='split':
+                    for created_id in entry['created_ids']:
+                        self.db.execute('DELETE FROM segments WHERE id=?',(created_id,))
+                    original=entry['original']
                     columns=list(original)
                     self.db.execute(f"INSERT INTO segments ({','.join(columns)}) VALUES ({','.join('?'*len(columns))})",
                         [original[column] for column in columns])
+            for entry in entries:
+                if isinstance(entry,list):
+                    self.db.execute('DELETE FROM segments WHERE id=?',(entry[0]['id'],))
+                    for original in entry:
+                        columns=list(original)
+                        self.db.execute(f"INSERT INTO segments ({','.join(columns)}) VALUES ({','.join('?'*len(columns))})",
+                            [original[column] for column in columns])
+            if has_split:
+                # Re-number any untouched rows that shifted negative into remaining gaps.
+                # Restored originals already hold their original seq; keep them intact.
+                restored_seqs={entry['original']['seq'] for entry in entries if isinstance(entry,dict) and entry.get('kind')=='split'}
+                for entry in entries:
+                    if isinstance(entry,list):
+                        for original in entry:restored_seqs.add(original['seq'])
+                negative=[r['id'] for r in self.db.execute(
+                    'SELECT id FROM segments WHERE session_id=? AND seq<0 ORDER BY seq DESC',(sid,))]
+                next_seq=1
+                for ident in negative:
+                    while next_seq in restored_seqs:next_seq+=1
+                    self.db.execute('UPDATE segments SET seq=? WHERE id=?',(next_seq,ident))
+                    restored_seqs.add(next_seq)
+                    next_seq+=1
             self.db.execute('DELETE FROM segment_backups WHERE id=?',(backup_id,))
         return True
 

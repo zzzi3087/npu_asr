@@ -208,17 +208,7 @@ LiveCaptions.exe --cli desktop on|off              # 打开 / 关闭桌面字幕
 LiveCaptions.exe --cli quit
 ```
 
-读取数据目录的命令（status、files list、session list、settings export、session export/import）不需要程序在运行；其余命令通过仅当前用户可访问的本地命名管道发给正在运行的程序。设置导出不含 API 密钥，密钥仍保存在 Windows 凭据管理器中。
-
-## 更新预告:
-下个版本将会加入:
-多语言支持
-省电优化
-界面优化
-增加命令行控制, 方便ai工具调用
-增加本地翻译
-使用本地/云端ai模型总结对话
-
+读取数据目录的命令（status、files list、session list、settings export、session export/import）不需要程序在运行；其余命令通过按数据目录隔离、仅当前用户可访问的本地命名管道发给正在运行的程序。设置导出不含 API 密钥，密钥仍保存在 Windows 凭据管理器中。完整参数、返回 JSON 结构、模型/语言 ID 与 PowerShell 示例见 [CLI.md](CLI.md) 或运行 `LiveCaptions.exe --cli help`。
 
 ## 许可与致谢
 
