@@ -45,8 +45,9 @@ import time
 import unicodedata
 
 from text_rules import (ABBREVIATIONS, CLOSERS, DANGLING, DEPENDENT, UNITS,
-    complete_text, dangling_tail, joins_continuation, number_part,
-    open_delimiters, plain, rule_language, sentence_boundary, sentence_spans)
+    complete_text, dangling_tail, is_cjk_text, joins_continuation, number_part,
+    open_delimiters, plain, rule_language, sentence_boundary, sentence_spans,
+    unit_count)
 
 # Scripts written without reliable inter-word spaces are one conservative
 # token per contiguous run.  Their marks stay attached to the run.
@@ -70,7 +71,8 @@ _DENSE_RANGES=(
 )
 _CONNECTORS=frozenset(("'",'’','‐','‑','-'))
 _JOINERS=frozenset(('‌','‍'))
-COMMA = re.compile(r'[，,]')
+COMMA = re.compile(r'[，,；;：:——–—]')
+_STRONG_CLAUSE = frozenset((';', ':', '；', '：', '—', '–'))
 END_MARKS = '.!?。！？؟۔।॥'
 # A forced delivery may legally end at a comma clause whose continuation is a
 # conjunction ("..., and then ...").  These ends still make poor word-boundary
@@ -238,15 +240,24 @@ def _forced_complete(part,language):
 
 
 def _comma_part(text,language,word_limit):
-    """Last safe comma/clause boundary within the bounded word budget."""
+    """Best safe clause boundary (semicolon/colon/dash/comma) in budget."""
     guards=rule_language(text,language)
-    for match in reversed(list(COMMA.finditer(text))):
+    token_ends=[span_end for _,span_end in lexical_spans(text)]
+    candidates=[]
+    for match in COMMA.finditer(text):
         start,end=match.span()
-        if start>0 and end<len(text) and text[start-1].isdigit() and text[end].isdigit():
-            continue  # "1,234" is a number, not a clause boundary.
+        mark=match.group()
+        if mark in (',',':','：') and start>0 and end<len(text) and text[start-1].isdigit() and text[end].isdigit():
+            continue  # "1,234", "12:30", or "3:2" is not a clause boundary.
+        if mark==':' and end<len(text) and text[end:end+2]=='//':
+            continue  # URL scheme separator.
         part=text[:end].strip();tail=text[end:].strip()
         if not part or not tail:continue
-        words=lexical_word_count(part)
+        part_len=len(part)
+        words=0
+        for token_end in token_ends:
+            if token_end<=part_len:words+=1
+            else:break
         if words<=0 or words>word_limit:continue
         if not _forced_complete(part,guards):continue
         if _weak_tail(part):continue
@@ -256,10 +267,19 @@ def _comma_part(text,language,word_limit):
         # comma between a number and its unit as a clause boundary.
         if last in ABBREVIATIONS:continue
         if number_part(last) and (number_part(first) or first in UNITS):continue
-        # Deliberately do not apply the ordinary joins_continuation guard here:
-        # a real comma before "and then" is exactly the requested forced clause.
-        return part,tail
-    return None
+        # Prefer stronger clause marks and avoid tiny isolated openers ("Well,")
+        # whenever a longer candidate exists within the word budget.
+        is_strong=any(ch in _STRONG_CLAUSE for ch in mark)
+        u_count=unit_count(part) if is_cjk_text(part) else words
+        score=words+(4 if is_strong else 0)-(8 if u_count<3 else 0)
+        candidates.append((score,end,u_count,part,tail))
+    if not candidates:return None
+    # Skip a tiny standalone opener like "Well," when word_limit is normal;
+    # keep it only if the prefix uses CJK characters (counted as 1 dense span).
+    best=max(candidates,key=lambda item:(item[0],item[1]))
+    if best[2]<3 and word_limit>=6:
+        return None
+    return best[3],best[4]
 
 
 def _unsafe_word_end(text,start,end,next_text,language):
