@@ -36,5 +36,8 @@ class ThemeCard(QAbstractButton):
             p.drawEllipse(QRectF(x,y+62,6,6));text_x+=13
             p.setPen(QColor(c['heading']))
         p.drawText(QRectF(text_x,y+54,w-(text_x-x),23),Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignVCenter,self.text())
-        f.setBold(False);f.setPointSizeF(max(8,f.pointSizeF()-1));p.setFont(f);p.setPen(QColor(c['muted']))
+        f.setBold(False)
+        if f.pixelSize()>0:f.setPixelSize(max(10,f.pixelSize()-1))
+        else:f.setPointSizeF(max(8,f.pointSizeF()-1))
+        p.setFont(f);p.setPen(QColor(c['muted']))
         p.drawText(QRectF(x,y+79,w,19),Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignVCenter,self.description)

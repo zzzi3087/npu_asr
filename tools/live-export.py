@@ -667,9 +667,9 @@ def beam_feed(compiled):
 
 def prompt_for_check(folder, audio_token, placeholders):
     """The app's prompt with `placeholders` audio placeholders, from the tokenizer's vocabulary."""
-    added = json.loads((folder / "tokenizer_config.json").read_text())["added_tokens_decoder"]
+    added = json.loads((folder / "tokenizer_config.json").read_text("utf-8"))["added_tokens_decoder"]
     special = {entry["content"]: int(token) for token, entry in added.items()}
-    vocab = json.loads((folder / "vocab.json").read_text())
+    vocab = json.loads((folder / "vocab.json").read_text("utf-8"))
     newline = vocab["Ċ"]
     ids = [special["<|im_start|>"], vocab["system"], newline, special["<|im_end|>"], newline]
     ids += [special["<|im_start|>"], vocab["user"], newline, special["<|audio_start|>"]]
@@ -701,7 +701,7 @@ def main():
     import openvino as ov
 
     started = time.monotonic()
-    config = json.loads((arguments.model / "config.json").read_text())
+    config = json.loads((arguments.model / "config.json").read_text("utf-8"))
     thinker = config.get("thinker_config", config)
     audio_config, text_config = thinker["audio_config"], thinker["text_config"]
     torch.set_grad_enabled(False)
@@ -757,7 +757,7 @@ def main():
         "weights": {"audio": "fp16", "text": (TEXT_WEIGHTS[arguments.text_weights] or "fp16").lower()},
         "exported_with": {"openvino": ov.get_version(), "nncf": nncf.__version__, "torch": torch.__version__},
     }
-    (partial / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (partial / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", "utf-8")
 
     if not arguments.skip_checks:
         core = ov.Core()

@@ -40,7 +40,7 @@ def main():
     for name in pyz.toc:code(pyz.extract(name),name)
     for name,entry in archive.toc.items():
         if entry[-1]=='s':code(marshal.loads(archive.extract(name)),name)
-    result={'files':count,'code_objects':code_count,'model_weights':0,'findings':findings,'passed':not findings}
+    result={'files':count,'code_objects':code_count,'model_weights':sum(1 for f in findings if f['reason']=='model_weight'),'findings':findings,'passed':not findings}
     print(json.dumps(result,ensure_ascii=False,indent=2))
     if findings:raise SystemExit(1)
 if __name__=='__main__':main()

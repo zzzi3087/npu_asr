@@ -20,7 +20,6 @@ class DesktopCaptionEditor(QWidget):
             field=QCheckBox(label);self.fields[key]=field;form.addRow(field);field.toggled.connect(self.schedule)
         for key,label,low,high in [('sentence_count',tr('最近句子数（每句含原文与译文）'),1,5)]:
             field=QSpinBox();field.setRange(low,high)
-            if key=='width':field.setSuffix(' px');field.setSingleStep(40)
             self.fields[key]=field;form.addRow(label,field);field.valueChanged.connect(self.schedule)
         for kind,label in [('source',tr('原文')),('translation',tr('译文')),('preview',tr('实时预览'))]:
             font=QFontComboBox();self.fields[kind+'_font']=font;form.addRow(label+tr('字体'),font);font.currentFontChanged.connect(self.schedule)
@@ -34,12 +33,14 @@ class DesktopCaptionEditor(QWidget):
             field=QSpinBox();field.setRange(low,high)
             if key=='width':field.setSuffix(' px');field.setSingleStep(40)
             self.fields[key]=field;layout_form.addRow(label,field);field.valueChanged.connect(self.schedule)
-        for key,label,low,high,step in [('outline_width',tr('描边宽度'),0,8,.5),('line_height',tr('行高倍数'),1,2,.05),
-            ('bilingual_gap',tr('原文与译文间距'),0,40,1),('sentence_gap',tr('两句之间的间距'),0,60,1),('preview_gap',tr('预览与确认字幕间距'),0,60,1)]:
+        for key,label,low,high,step in [('outline_width',tr('描边宽度'),0,8,.5),('line_height',tr('行高倍数'),1,2,.05)]:
             field=QDoubleSpinBox();field.setRange(low,high);field.setSingleStep(step);field.setDecimals(2 if key=='line_height' else 1)
             if key!='line_height':field.setSuffix(' px')
             self.fields[key]=field
             (form if key=='outline_width' else layout_form).addRow(label,field);field.valueChanged.connect(self.schedule)
+        for key,label,low,high in [('bilingual_gap',tr('原文与译文间距'),0,40),('sentence_gap',tr('两句之间的间距'),0,60),('preview_gap',tr('预览与确认字幕间距'),0,60)]:
+            field=QSpinBox();field.setRange(low,high);field.setSuffix(' px')
+            self.fields[key]=field;layout_form.addRow(label,field);field.valueChanged.connect(self.schedule)
         root.addWidget(Foldout(tr('布局与间距'),layout_options))
         position=QLabel(tr('取消“锁定位置”后，可拖动字幕移动；右键可锁定或隐藏。拖动后记住位置。无字幕时，解锁会显示定位示例。'))
         position.setWordWrap(True);position.setObjectName('muted');root.addWidget(position)
@@ -87,7 +88,7 @@ class DesktopCaptionEditor(QWidget):
         if chosen.isValid():self.fields[key].setText(chosen.name())
 
     def preview(self):
-        self.fields['enabled'].setChecked(True);self.emit_preview()
+        self.fields['enabled'].setChecked(True);self.timer.stop();self.emit_preview()
 
     def reset_position(self):
         self.config.update(screen='',x=None,bottom=None);self.emit_preview()

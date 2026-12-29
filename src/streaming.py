@@ -238,9 +238,9 @@ class Recognizer:
         return self.storage[:self.size]
 
     def refresh_samples(self):
-        # Low-latency is opt-in. Back off on a busy/slower NPU instead of
-        # repeatedly decoding accumulated audio at full duty cycle.
-        return max(self.interval_samples,int(self.inference_cost/0.35*16000)) if self.low_latency else self.interval_samples
+        # Back off on a busy/slower NPU at every cadence instead of repeatedly
+        # decoding accumulated audio at ~100% duty cycle.
+        return max(self.interval_samples,int(self.inference_cost/0.35*16000))
 
     def schedule_confirmation(self,text):
         if not self.low_latency:return
@@ -368,7 +368,7 @@ class Recognizer:
                 self.last_infer = self.base
                 self.pending_preview=[]
             else:
-                self.pre.append(block.copy())
+                self.pre.append(block)
         else:
             self.append(block)
         self.clock += len(block)
@@ -404,7 +404,7 @@ class Recognizer:
         if trigger and not stop:
             self.force_pending(trigger,self.clock/16000)
             return
-        capacity = self.file_mode and self.size + 512 > self.engine.max_samples
+        capacity = self.size + 512 > self.engine.max_samples
         if not final and not due and not capacity:
             return
         if len(self.audio) > self.engine.max_samples:
@@ -429,7 +429,7 @@ class Recognizer:
         begun=time.perf_counter()
         result=self.latest if reusable else self.engine.infer(self.audio)
         if not reusable:self.inference_generation+=1
-        if not reusable and self.low_latency:
+        if not reusable:
             elapsed=max(0.,time.perf_counter()-begun,float(result.get('infer_ms',0))/1000)
             self.inference_cost=max(elapsed,self.inference_cost*.8)
         self.confirmation_due=None

@@ -147,7 +147,10 @@ def complete_text(text,language='English'):
     if not lowered:return False
     language=rule_language(text,language)
     if dangling_tail(lowered,language) or open_delimiters(text):return False
-    if re.search(r'(?:因为|由于|如果|虽然|以及|或者|但是|关于|对于|通过|大约|约为|等于|例如|包括|的|和|与|在|是|把|被)[，、。！？.!?]*$',text):return False
+    if re.search(r'(?:因为|由于|如果|虽然|以及|或者|但是|关于|对于|通过|大约|约为|等于|例如|包括|的|和|与|在|是|把|被)[，、。！？.!?]*$',text):
+        stripped=text.strip()
+        if not (stripped.endswith(('。','！','？')) and stripped.rstrip('。！？') in {'好的','是的','不是','可以的','对的','没错的','我在','他在','她在','都在'}):
+            return False
     if language=='English' and lowered[0] in DEPENDENT and not any(',' in t or ';' in t for t in tokens[:-1]):return False
     return True
 
@@ -168,10 +171,11 @@ def independent_english_start(right):
 
 def joins_continuation(left,right,language='English'):
     """Protect units, dependent phrases and title-cased multiword names."""
-    if not left or not right:return False
-    a,b=left.split()[-1],right.split()[0]
+    left_words=left.split();right_words=right.split()
+    if not left_words or not right_words:return False
+    a,b=left_words[-1],right_words[0]
     language=rule_language(left+' '+right,language)
-    tokens=[plain(t) for t in left.split() if plain(t)]
+    tokens=[plain(t) for t in left_words if plain(t)]
     if tokens and dangling_tail(tokens,language):return True
     if language=='English' and plain(b) in CONTINUATIONS:
         # "With care" may continue a phrase; "In this trial, we ..." starts a

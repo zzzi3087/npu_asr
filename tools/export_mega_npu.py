@@ -4,7 +4,7 @@ from pathlib import Path
 import torch
 from safetensors.torch import load_file
 torch.set_num_threads(4);torch.set_num_interop_threads(1)
-root=Path(os.environ['LOCALAPPDATA'])/'ParakeetNPUSubtitles/models'
+root=Path(os.environ.get('LOCALAPPDATA') or Path.home()/'.local/share')/'ParakeetNPUSubtitles/models'
 output=(root/'mega-asr-1.7b-npu').resolve()
 allowed={output,output.with_name(output.name+'.part')}
 original_remove=shutil.rmtree
@@ -20,8 +20,8 @@ audit=[]
 def merged_load(folder,config):
     weights=original_load(folder,config)
     adapter=root/'mega-asr-source/mega-asr-merged'
-    cfg=json.loads((adapter/'adapter_config.json').read_text())
-    blocks=json.loads((adapter/'mega_lora_blocks.json').read_text())
+    cfg=json.loads((adapter/'adapter_config.json').read_text('utf-8'))
+    blocks=json.loads((adapter/'mega_lora_blocks.json').read_text('utf-8'))
     state=load_file(adapter/'adapter_model.safetensors')
     consumed=set()
     for name,a in state.items():

@@ -19,7 +19,7 @@ from domain_bias import active_domain, domain_translation_glossary
 from physical_quantities import quantities
 from storage import batch_fingerprint, text_fingerprint
 from translation import (TranslationResponseError, TruncatedTranslation, MissingTranslations,
-    http_error_message, parse_structured_translations, reasoning_capability,
+    _retry_after_delay, http_error_message, parse_structured_translations, reasoning_capability,
     structured_request_payload)
 
 # Approved source-side batch budgets. These caps are independent: an unused
@@ -133,20 +133,23 @@ def _ends_sentence(text):
 
 def sentence_units(rows):
     """Natural sentence units while preserving original cue identity and order."""
-    units, current = [], []
+    units, current, current_tokens = [], [], 0
     for row in sorted(rows, key=lambda item: item['seq']):
         if current:
             gap = int(row['start_ms']) - int(current[-1]['end_ms'])
             if gap > 1500:
-                units.append(current); current = []
+                units.append({'rows': current, 'tokens': current_tokens})
+                current, current_tokens = [], 0
+        row_text = str(row.get('en', '')).strip()
+        row_tokens = estimate_tokens(row.get('en', ''))
         current.append(row)
-        text = ' '.join(str(item.get('en', '')).strip() for item in current)
-        if _ends_sentence(text) or estimate_tokens(text) >= 600:
-            units.append(current); current = []
+        current_tokens += row_tokens
+        if _ends_sentence(row_text) or current_tokens >= 600:
+            units.append({'rows': current, 'tokens': current_tokens})
+            current, current_tokens = [], 0
     if current:
-        units.append(current)
-    return [{'rows': unit, 'tokens': sum(estimate_tokens(row.get('en', '')) for row in unit)}
-            for unit in units]
+        units.append({'rows': current, 'tokens': current_tokens})
+    return units
 
 
 def _unit_text(unit):
@@ -247,11 +250,12 @@ def _pending(row, only_pending):
 def plan_batches(rows, profile, domain_bias=None, source_language='auto',
                  target_language='简体中文', only_pending=True, cue_id=None):
     """Plan contiguous natural-sentence batches covering each pending ID once."""
-    units = sentence_units(rows)
     if cue_id is not None:
         index = next((i for i,row in enumerate(rows) if row['id']==cue_id),None)
         if index is None:return []
         units = sentence_units(rows[:index])+sentence_units(rows[index:index+1])+sentence_units(rows[index+1:])
+    else:
+        units = sentence_units(rows)
     def wanted(row):
         return row['id']==cue_id if cue_id is not None else _pending(row,only_pending)
     budget = provider_budgets(profile)
@@ -293,8 +297,7 @@ def plan_batches(rows, profile, domain_bias=None, source_language='auto',
         visible_text = ' '.join(str(row.get('en', '')) for unit in before_units + selected_units(selected) + after_units
                                 for row in unit['rows'])
         glossary, topic = relevant_glossary(domain_bias, visible_text)
-        texts = [next(row.get('en', '') for _index, pending_rows in selected for row in pending_rows
-                      if row['id'] == item['id']) for item in target_items]
+        texts = [str(row.get('en', '')) for _index, pending_rows in selected for row in pending_rows]
         payload = {'target': target_items, 'units': groups,
             'before': [_unit_text(unit) for unit in before_units],
             'after': [_unit_text(unit) for unit in after_units],
@@ -338,8 +341,28 @@ def job_from_record(record, rows, profile, key, source_language, target_language
     before_budget = min(budget['before'], remaining)
     after_budget = min(budget['after'], max(0, remaining - before_budget))
     # Refresh optional context without replacing durable targets or completed batch flags.
-    preceding = sentence_units([row for row in by_id.values() if row['seq'] < target[0]['seq']])
-    following = sentence_units([row for row in by_id.values() if row['seq'] > target[-1]['seq']])
+    # Slice only enough surrounding rows to cover the side budget + one oversized unit.
+    sorted_before = sorted((row for row in by_id.values() if row['seq'] < target[0]['seq']),
+        key=lambda item: item['seq'], reverse=True)
+    near_before_rows, used_before = [], 0
+    before_limit = before_budget + 600
+    for row in sorted_before:
+        near_before_rows.append(row)
+        used_before += estimate_tokens(row.get('en', ''))
+        if used_before >= before_limit:
+            break
+    near_before_rows.reverse()
+    sorted_after = sorted((row for row in by_id.values() if row['seq'] > target[-1]['seq']),
+        key=lambda item: item['seq'])
+    near_after_rows, used_after = [], 0
+    after_limit = after_budget + 600
+    for row in sorted_after:
+        near_after_rows.append(row)
+        used_after += estimate_tokens(row.get('en', ''))
+        if used_after >= after_limit:
+            break
+    preceding = sentence_units(near_before_rows) if before_budget > 0 else []
+    following = sentence_units(near_after_rows) if after_budget > 0 else []
     before_units, after_units = _select_context(preceding + following, len(preceding), len(preceding),
         before_budget, after_budget)
     before = [_unit_text(unit) for unit in before_units]
@@ -393,28 +416,41 @@ def _payload_for(job, start, end, focused=False, only_ids=None):
     translate = [{'id': item['id'], 'text': item['text']} for unit in units for item in unit
                  if only_ids is None or item['id'] in only_ids]
     target_tokens = sum(estimate_tokens(item['text']) for item in translate)
-    before = list(job['before']); after = list(job['after'])
-    before_tokens = sum(estimate_tokens(text) for text in before)
-    after_tokens = sum(estimate_tokens(text) for text in after)
-    # Split targets may expose siblings only within the independent source caps.
-    room = max(0, source_limit - target_tokens - before_tokens - after_tokens)
-    near_before = []
+    # Give immediately adjacent sibling units priority over distant context on each side.
+    room = max(0, source_limit - target_tokens)
+    near_before, near_before_tokens = [], 0
     for unit in reversed(job['units'][:start]):
         text = _unit_text({'rows': unit}); cost = estimate_tokens(text)
-        if before_tokens + cost > before_cap or cost > room:
+        if near_before_tokens + cost > before_cap or cost > room:
             break
-        near_before.append(text); before_tokens += cost; room -= cost
+        near_before.append(text); near_before_tokens += cost; room -= cost
     near_before.reverse()
-    near_after = []
+    near_after, near_after_tokens = [], 0
     for unit in job['units'][end:]:
         text = _unit_text({'rows': unit}); cost = estimate_tokens(text)
-        if after_tokens + cost > after_cap or cost > room:
+        if near_after_tokens + cost > after_cap or cost > room:
             break
-        near_after.append(text); after_tokens += cost; room -= cost
-    before += near_before; after = near_after + after
+        near_after.append(text); near_after_tokens += cost; room -= cost
+    distant_before, distant_before_tokens = [], 0
+    for text in reversed(job['before']):
+        cost = estimate_tokens(text)
+        if near_before_tokens + distant_before_tokens + cost > before_cap or cost > room:
+            break
+        distant_before.append(text); distant_before_tokens += cost; room -= cost
+    distant_before.reverse()
+    distant_after, distant_after_tokens = [], 0
+    for text in job['after']:
+        cost = estimate_tokens(text)
+        if near_after_tokens + distant_after_tokens + cost > after_cap or cost > room:
+            break
+        distant_after.append(text); distant_after_tokens += cost; room -= cost
+    before = distant_before + near_before
+    after = near_after + distant_after
     if focused:
         before = before[-8:]
         after = after[:8]
+    before_tokens = sum(estimate_tokens(text) for text in before)
+    after_tokens = sum(estimate_tokens(text) for text in after)
     payload = {'source_language': job['source_language'], 'target_language': job['target_language'],
         'glossary': job['glossary'], 'topic': job['topic'],
         'context_before': before, 'context_after': after,
@@ -466,14 +502,16 @@ def _fit_request(job, payload, strict, focused):
     # Source-side caps are independent of prompt/JSON/output overhead. If a
     # persisted or split payload carries more read-only source context than
     # allowed, drop context; never trim or merge target cues.
-    while (target_tokens + sum(estimate_tokens(text) for text in
-           payload.get('context_before', []) + payload.get('context_after', [])) > source_limit
-           and (payload.get('context_before') or payload.get('context_after'))):
-        if len(payload.get('context_before', [])) >= len(payload.get('context_after', [])):
-            payload['context_before'].pop(0)
+    before_list = payload.get('context_before', [])
+    after_list = payload.get('context_after', [])
+    before_cost = sum(estimate_tokens(text) for text in before_list)
+    after_cost = sum(estimate_tokens(text) for text in after_list)
+    while target_tokens + before_cost + after_cost > source_limit and (before_list or after_list):
+        if len(before_list) >= len(after_list):
+            before_cost -= estimate_tokens(before_list.pop(0))
             payload['prior_translated']=[]
         else:
-            payload['context_after'].pop()
+            after_cost -= estimate_tokens(after_list.pop())
     glossary = list(payload.get('glossary') or [])
     preferred_names = list(payload.get('preferred_names') or [])
     topic = payload.get('topic', '')
@@ -556,10 +594,13 @@ class FileBatchTranslator(QThread):
         self._shutdown = threading.Event()
 
     def enqueue(self, job):
-        # Re-enqueueing a run is an explicit resume: discard the old cancel
-        # latch so the new attempt is not rejected by a previous cancellation.
+        # Only clear a previously set cancel latch on explicit resume; keep an
+        # active (unset) event so cancel_run still reaches in-flight batches.
         with self._cancel_lock:
-            self._cancel.pop((job.get('session_id'), job.get('run_id')), None)
+            key = (job.get('session_id'), job.get('run_id'))
+            existing = self._cancel.get(key)
+            if existing is not None and existing.is_set():
+                self._cancel.pop(key, None)
         try:
             self.jobs.put_nowait(job); return True
         except queue.Full:
@@ -676,6 +717,15 @@ class FileBatchTranslator(QThread):
                     'batch_id': job['batch_id'], 'claim': job['claim'], 'cancelled': False,
                     'error': '批量翻译发生未预期错误，可稍后重试'})
             finally:
+                with self._cancel_lock:
+                    key = (session_id, run_id)
+                    if self._cancel.get(key) is cancel:
+                        with self.jobs.mutex:
+                            has_more = any(
+                                item is not None and item.get('session_id') == session_id and item.get('run_id') == run_id
+                                for item in self.jobs.queue)
+                        if not has_more:
+                            self._cancel.pop(key, None)
                 self.jobs.task_done()
 
     def _translate(self, job, cancel):
@@ -683,9 +733,9 @@ class FileBatchTranslator(QThread):
         subsets = [(0, len(job['units']), 0)]
         while subsets:
             start, end, depth = subsets.pop(0)
-            attempts = 0; output_scale = 1.0; only_ids = None
+            attempts = 0; output_scale = 1.0; only_ids = None; repair_strict = False
             while True:
-                if cancel is not None and cancel.is_set():
+                if self._shutdown.is_set() or (cancel is not None and cancel.is_set()):
                     raise BatchCancelled('批量翻译已取消')
                 unit_count = end - start
                 target_tokens = sum(estimate_tokens(item['text'])
@@ -715,23 +765,29 @@ class FileBatchTranslator(QThread):
                         f'{job["budgets"]["output_limit"]}；未发送请求，原文和时间轴保留')
                 if requests_made >= MAX_REQUESTS_PER_BATCH:
                     raise BatchTranslationError('该批次多次重试仍未通过校验，已停止重试')
-                requests_made += 1
+                budget_state = {'used': requests_made}
                 try:
-                    part = self._request(job, start, end, strict=attempts > 0 or depth > 0,
-                        focused=False, output_scale=output_scale, cancel=cancel, only_ids=only_ids)
+                    remaining_http = max(1, MAX_REQUESTS_PER_BATCH - requests_made)
+                    part = self._request(job, start, end, strict=repair_strict or attempts > 0 or depth > 0,
+                        focused=False, output_scale=output_scale, cancel=cancel, only_ids=only_ids,
+                        max_http_attempts=min(3, remaining_http), budget_state=budget_state)
+                    requests_made = budget_state['used']
                     results.update(part)
                     break
                 except MissingTranslations as error:
+                    requests_made = budget_state['used']
                     if error.accepted and requests_made < MAX_REQUESTS_PER_BATCH:
                         results.update(error.accepted)
                         only_ids = error.missing
-                        attempts = 1
+                        repair_strict = True
+                        attempts = 0
                         continue
                     if attempts < MAX_STRICT_RETRIES and requests_made < MAX_REQUESTS_PER_BATCH:
                         attempts += 1
                         continue
                     raise BatchTranslationError(str(error)) from None
                 except (TruncatedTranslation, TranslationResponseError) as error:
+                    requests_made = budget_state['used']
                     unit_count = end - start
                     if only_ids is None and getattr(error, 'incomplete', False) and unit_count > 1 and depth < MAX_SPLIT_DEPTH:
                         middle = start + unit_count // 2
@@ -743,6 +799,7 @@ class FileBatchTranslator(QThread):
                         continue
                     raise BatchTranslationError(str(error)) from None
                 except BatchRequestError as error:
+                    requests_made = budget_state['used']
                     if error.retryable and attempts < MAX_STRICT_RETRIES and requests_made < MAX_REQUESTS_PER_BATCH:
                         attempts += 1
                         if cancel is not None:
@@ -751,30 +808,38 @@ class FileBatchTranslator(QThread):
                             time.sleep(attempts)
                         continue
                     raise
+                except BaseException:
+                    requests_made = budget_state['used']
+                    raise
         expected = {item['id'] for unit in job['units'] for item in unit}
         if set(results) != expected:
             raise BatchTranslationError('批量翻译结果未覆盖全部目标 ID')
         sources = {item['id']: item['text'] for unit in job['units'] for item in unit}
         flags = suspicious_flags(sources, results)
         if flags and requests_made < MAX_REQUESTS_PER_BATCH:
-            if cancel is not None and cancel.is_set():
+            if self._shutdown.is_set() or (cancel is not None and cancel.is_set()):
                 raise BatchCancelled('批量翻译已取消')
-            requests_made += 1
+            budget_state = {'used': requests_made}
             try:
                 flagged_ids={flag['id'] for flag in flags}
+                remaining_http = max(1, MAX_REQUESTS_PER_BATCH - requests_made)
                 focused = self._request(job, 0, len(job['units']), strict=True,
-                    focused=True, output_scale=1.2, cancel=cancel, only_ids=flagged_ids)
+                    focused=True, output_scale=1.2, cancel=cancel, only_ids=flagged_ids,
+                    max_http_attempts=min(2, remaining_http), budget_state=budget_state)
+                requests_made = budget_state['used']
                 if set(focused) == flagged_ids:
                     results.update(focused)
                     flags = suspicious_flags(sources, results)
+            except BatchCancelled:
+                raise
             except (BatchTranslationError, TranslationResponseError):
-                pass
-        if cancel is not None and cancel.is_set():
+                requests_made = budget_state['used']
+        if self._shutdown.is_set() or (cancel is not None and cancel.is_set()):
             raise BatchCancelled('批量翻译已取消')
         return {'translations': results, 'flags': flags, 'requests': requests_made,
                 'target_tokens': sum(estimate_tokens(text) for text in sources.values())}
 
-    def _request(self, job, start, end, strict, focused, output_scale, cancel, only_ids=None):
+    def _request(self, job, start, end, strict, focused, output_scale, cancel, only_ids=None, max_http_attempts=3, budget_state=None):
         payload = _payload_for(job, start, end, focused=focused, only_ids=only_ids)
         expected = [item['id'] for item in payload['translate']]
         source_tokens = sum(estimate_tokens(item['text']) for item in payload['translate'])
@@ -786,16 +851,19 @@ class FileBatchTranslator(QThread):
             max_tokens, key=job.get('key', ''), capability=job['budgets']['capability'])
         timeout = (10, 120) if job['budgets']['capability'].get('enabled') else (8, 50)
         last_error = None
-        for attempt in range(3):
-            if cancel is not None and cancel.is_set():
+        http_tries = max(1, int(max_http_attempts))
+        for attempt in range(http_tries):
+            if self._shutdown.is_set() or (cancel is not None and cancel.is_set()):
                 raise BatchCancelled('批量翻译已取消')
+            if budget_state is not None:
+                budget_state['used'] += 1
             try:
                 response = self._post_cancellable(url, headers, body, timeout, cancel)
-                if cancel is not None and cancel.is_set():
+                if self._shutdown.is_set() or (cancel is not None and cancel.is_set()):
                     raise BatchCancelled('批量翻译已取消')
             except requests.RequestException:
                 last_error = BatchRequestError('连接失败或超时，请检查 API 地址和网络', retryable=True)
-                if attempt < 2:
+                if attempt < http_tries - 1:
                     if cancel is not None: cancel.wait(attempt + 1)
                     else: time.sleep(attempt + 1)
                     continue
@@ -803,9 +871,10 @@ class FileBatchTranslator(QThread):
             status = int(getattr(response, 'status_code', 0))
             if status != 200:
                 error = BatchRequestError(http_error_message(status), retryable=status in RETRYABLE_HTTP)
-                if error.retryable and attempt < 2:
-                    if cancel is not None: cancel.wait(attempt + 1)
-                    else: time.sleep(attempt + 1)
+                if error.retryable and attempt < http_tries - 1:
+                    delay = _retry_after_delay(response, attempt + 1, cap=15.0)
+                    if cancel is not None: cancel.wait(delay)
+                    else: time.sleep(delay)
                     continue
                 raise error
             try:

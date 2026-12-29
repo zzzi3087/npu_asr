@@ -3,7 +3,7 @@ import os,sys,importlib.util,shutil
 from pathlib import Path
 import torch
 torch.set_num_threads(4);torch.set_num_interop_threads(1)
-root=Path(os.environ['LOCALAPPDATA'])/'ParakeetNPUSubtitles/models'
+root=Path(os.environ.get('LOCALAPPDATA') or Path.home()/'.local/share')/'ParakeetNPUSubtitles/models'
 output=(root/'qwen3-asr-1.7b-npu').resolve()
 allowed={output,output.with_name(output.name+'.part')}
 original_remove=shutil.rmtree

@@ -40,6 +40,7 @@ def normalize_typography(values=None,strict=False):
         elif key in LIMITS:
             lo,hi,default=LIMITS[key]
             okay=type(value) in (int,float) and math.isfinite(value) and lo<=value<=hi
+            if isinstance(default,int):okay=okay and int(value)==value
             if okay:value=int(value) if isinstance(default,int) else float(value)
         else:okay=type(value) is bool
         if okay:result[key]=value
@@ -87,7 +88,8 @@ class CaptionFormatter:
         seconds=max(0,row['start_ms']//1000)
         stamp=f'{seconds//60:02d}:{seconds%60:02d}'
         if row.get('timing')=='approximate':stamp='≈ '+stamp
-        if row.get('provisional'):stamp+=tr(' · 临时译文 · 等待确认') if row['zh'] else tr(' · 临时字幕 · 等待确认')
+        if row.get('provisional'):
+            stamp+=tr(' · 临时译文 · 等待确认') if (row['zh'] and self.show_translation) else tr(' · 临时字幕 · 等待确认')
         block(stamp,self.colors['subtitle_meta'],self.meta_font,bottom=t['meta_gap'])
         if row['uncertain'] and self.show_uncertain:
             char=QTextCharFormat();char.setFont(self.meta_font);char.setForeground(QColor(self.colors['warning']))
@@ -152,7 +154,7 @@ def render_caption_rows(browser,rows,colors,settings):
         inserted+=count
         if count:first=False
     # Space below the last caption without changing subtitle time or content.
-    if rows:apply_tail_padding(doc,formatter)
+    if inserted:apply_tail_padding(doc,formatter)
     else:formatter.insert_placeholder(cursor)
     cursor.endEditBlock()
     return mapping

@@ -17,7 +17,7 @@ def build(output):
     # A fixed local batch file avoids cmd.exe argument-list quoting ambiguity.
     # Capture its environment in memory; never log environment variables.
     env_script=output/'native_env.cmd'
-    env_script.write_text(f'@call "{script}" -no_logo -arch=x64 -host_arch=x64 >nul\n@if errorlevel 1 exit /b 1\n@set\n','utf-8')
+    env_script.write_text(f'@chcp 65001 >nul\n@call "{script}" -no_logo -arch=x64 -host_arch=x64 >nul\n@if errorlevel 1 exit /b 1\n@set\n','utf-8')
     text=subprocess.check_output(['cmd.exe','/d','/c',env_script.name],cwd=output,text=True,encoding='utf-8',errors='replace')
     environment=dict(line.split('=',1) for line in text.splitlines() if '=' in line and not line.startswith('='))
     compiler=shutil.which('cl.exe',path=next((v for k,v in environment.items() if k.upper()=='PATH'),''))

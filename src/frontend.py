@@ -27,7 +27,7 @@ class MelFrontend:
 
     def __call__(self, audio):
         x = np.asarray(audio, dtype=np.float32).reshape(-1)
-        if np.max(np.abs(x)) < 1e-10:
+        if not x.size or np.max(np.abs(x)) < 1e-10:
             return np.zeros((1, 128, len(x)//160+1), np.float32)
         signal = x.copy()
         signal[1:] -= self.preemphasis * x[:-1]
@@ -40,7 +40,7 @@ class MelFrontend:
         mel = np.add.reduceat(power[self.bins] * self.weights[:, None], self.starts, axis=0)
         logmel = np.log(mel + self.log_floor)
         centered = logmel - logmel.mean(axis=1, keepdims=True)
-        scale = logmel.std(axis=1, ddof=1, keepdims=True) + self.std_epsilon
+        scale = logmel.std(axis=1, ddof=1 if logmel.shape[1] > 1 else 0, keepdims=True) + self.std_epsilon
         return np.ascontiguousarray((centered / scale)[None, :, :], dtype=np.float32)
 
 
@@ -72,7 +72,7 @@ class V3MelFrontend:
     def __call__(self,audio):
         x=np.asarray(audio,dtype=np.float32).reshape(-1);count=1501
         if len(x)>240000:raise ValueError(tr('v3 音频超过 15 秒窗口'))
-        if np.max(np.abs(x))<1e-10:return np.zeros((1,128,count),np.float32)
+        if not x.size or np.max(np.abs(x))<1e-10:return np.zeros((1,128,count),np.float32)
         # Include preemphasis across the speech-to-padding edge and every
         # overlapping 400-sample window. Later frames have exactly zero power.
         work_samples=min(240000,((len(x)+559)//160)*160)

@@ -110,11 +110,18 @@ class ExportDialog(QDialog):
         super().showEvent(event)
         self.refresh()
 
+    def set_preferred_session(self, preferred_sid):
+        self._preferred_sid = preferred_sid
+        self._reset_selection = True
+
     def refresh(self, preferred_sid=None):
-        if preferred_sid is not None:
+        reset_selection = getattr(self, '_reset_selection', False)
+        if preferred_sid is not None and preferred_sid != self._preferred_sid:
             self._preferred_sid = preferred_sid
+            reset_selection = True
+        self._reset_selection = False
         records = self.history.all_sessions()
-        previous = {item.data(Qt.ItemDataRole.UserRole) for item in
+        previous = set() if reset_selection else {item.data(Qt.ItemDataRole.UserRole) for item in
             (self.records.item(i) for i in range(self.records.count()))
             if item.checkState() == Qt.CheckState.Checked}
         self.records.blockSignals(True)

@@ -23,12 +23,25 @@ class SettingsSave(QThread):
     """Validate optional BPE context and persist credentials/config off the UI thread."""
     def __init__(self,settings,secrets,parent=None):
         super().__init__(parent);self.settings=settings;self.secrets=secrets;self.error='';self.error_page=None
+        self.saved_secret_ids={pid for pid,value in (secrets or {}).items() if value}
     def run(self):
+        previous_keys={}
+        saved_profiles=[]
         try:
             for p in self.settings['profiles']:
-                if self.secrets.get(p['id']):save_key(p,self.secrets[p['id']])
+                secret=self.secrets.get(p['id'])
+                if secret:
+                    try:previous_keys[p['id']]=(p,get_key(p))
+                    except Exception:previous_keys[p['id']]=(p,None)
+                    save_key(p,secret)
+                    saved_profiles.append(p['id'])
             save_settings(self.settings)
         except Exception as error:
+            for pid in reversed(saved_profiles):
+                prof,old_value=previous_keys.get(pid,(None,None))
+                if prof is not None and old_value is not None:
+                    try:save_key(prof,old_value)
+                    except Exception:pass
             self.error=str(error) if isinstance(error,(ValueError,KeyError)) else tr('保存失败，请检查凭据管理器和存储目录')
         finally:self.secrets.clear()
 
@@ -131,8 +144,7 @@ class SettingsDialog(QDialog):
         advanced_note.setWordWrap(True)
         advanced_note.setObjectName('muted')
         advanced_form.addRow(advanced_note)
-        self.enabled = QCheckBox(tr('启用云端中文翻译'))
-        self.enabled.setText(tr('启用云端字幕翻译'))
+        self.enabled = QCheckBox(tr('启用云端字幕翻译'))
         self.enabled.setChecked(settings['translate'])
         form.insertRow(0,self.enabled)
         self.file_translate_default=QCheckBox(tr('新添加的本地文件默认转录后翻译'))
@@ -255,7 +267,7 @@ class SettingsDialog(QDialog):
         appearance.addRow(self.final_delivery)
         self.final_delivery_wait=QDoubleSpinBox();self.final_delivery_wait.setRange(.5,60.)
         self.final_delivery_wait.setSingleStep(.5);self.final_delivery_wait.setDecimals(1)
-        self.final_delivery_wait.setValue(final_delivery_wait(settings.get('final_delivery_wait',4.)))
+        self.final_delivery_wait.setValue(final_delivery_wait(settings.get('final_delivery_wait',6.)))
         self.final_delivery_wait.setToolTip(tr('默认 6 秒。计时从检测到说话开始；仅正式提交会重置计时。需已有可提交文本才会触发；持续 ASR 推理可能延后实际提交。范围 0.5–60 秒。'))
         appearance.addRow(tr('最长等待（秒）'),self.final_delivery_wait)
         self.final_delivery_words=QSpinBox();self.final_delivery_words.setRange(1,500)
@@ -434,6 +446,9 @@ class SettingsDialog(QDialog):
             workspace=self.workspace.text().strip(),reasoning=self.reasoning.currentData())
         self.secrets[p['id']] = self.key.text().strip()
         self.extra_text[p['id']] = self.extra.toPlainText().strip() or '{}'
+        idx=self.profile.findData(p['id'])
+        if idx>=0 and self.profile.itemText(idx)!=p['name']:
+            self.profile.setItemText(idx,p['name'])
         try:p['extra'] = json.loads(self.extra_text[p['id']])
         except ValueError:pass
 
@@ -563,23 +578,25 @@ class SettingsDialog(QDialog):
         self.show_uncertain_marks.setChecked(settings.get('show_uncertain_marks') is True)
         self.confirmation_wait.setValue(settings.get('confirmation_wait',3.))
         self.final_delivery.setChecked(final_delivery_enabled(settings.get('final_delivery_enabled',True)))
-        self.final_delivery_wait.setValue(final_delivery_wait(settings.get('final_delivery_wait',4.)))
+        self.final_delivery_wait.setValue(final_delivery_wait(settings.get('final_delivery_wait',6.)))
         self.final_delivery_words.setValue(final_delivery_words(settings.get('final_delivery_words',35)))
         self.final_delivery_wait.setEnabled(self.final_delivery.isChecked())
         self.final_delivery_words.setEnabled(self.final_delivery.isChecked())
         self.asr_model.blockSignals(True)
         self.asr_model.setCurrentIndex(self.asr_model.findData(settings.get('asr_model','parakeet')))
-        self.source_language.clear()
-        for value,label,_ in LANGUAGES:self.source_language.addItem(tr(label),value)
         self.asr_model.blockSignals(False)
         self.feature_backend.setCurrentIndex(max(0,self.feature_backend.findData(settings.get('feature_backend','numpy'))))
-        self.source_language.setCurrentIndex(self.source_language.findData(settings.get('source_language','auto')))
+        model=self.asr_model.currentData()
+        self.source_language.blockSignals(True);self.source_language.clear()
+        for value,label,_ in source_languages(model):self.source_language.addItem(tr(label),value)
+        self.source_language.setCurrentIndex(max(0,self.source_language.findData(source_language_for_model(model,settings.get('source_language','auto')))))
+        self.source_language.blockSignals(False)
         index=self.target_language.findData(settings.get('target_language','简体中文'))
         if index>=0:self.target_language.setCurrentIndex(index)
         else:self.target_language.setEditText(settings['target_language'])
         agc=normalize_agc(settings.get('agc'));self.agc_enabled.setChecked(agc['enabled'])
         for key,field in self.agc_fields.items():field.setValue(agc[key])
-        self.typography_editor.set_values(settings,emit=True)
+        self.typography_editor.set_values(settings,emit=False)
         self.theme_editor.set_themes(settings['saved_themes'])
         self.theme_editor.set_configuration(settings['colors'],settings.get('theme'))
         self.desktop_editor.set_values(settings.get('desktop_captions'),emit=True)
@@ -601,7 +618,24 @@ class SettingsDialog(QDialog):
         try:
             try:self.language_values()
             except ValueError:
-                self.tabs.setCurrentIndex(1 if self.asr_model.currentData()=='parakeet' and self.source_language.currentData() not in ('auto','English') else 0)
+                current_t=self.target_language.currentData()
+                target_t=current_t if self.target_language.currentIndex()>=0 and self.target_language.currentText()==self.target_language.itemText(self.target_language.currentIndex()) else self.target_language.currentText().strip()
+                if not target_t or len(target_t)>80:
+                    self.tabs.setCurrentIndex(0)
+                else:
+                    self.tabs.setCurrentIndex(1)
+                raise
+            try:self.typography_editor.values()
+            except ValueError:
+                self.tabs.setCurrentWidget(self.typography_editor)
+                raise
+            try:self.desktop_editor.values()
+            except ValueError:
+                self.tabs.setCurrentIndex(self.desktop_tab)
+                raise
+            try:self.audio_source_editor.values()
+            except ValueError:
+                self.tabs.setCurrentIndex(1)
                 raise
             try:self.theme_editor.validated_colors()
             except ValueError:

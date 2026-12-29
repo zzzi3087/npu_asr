@@ -35,8 +35,8 @@ _CJK = (r'぀-ヿㇰ-ㇿ㐀-䶿一-鿿'
     r'豈-﫿가-힯\U00020000-\U0002fa1f')
 _CJK_RUN = re.compile(f'[{_CJK}]+')
 _CJK_CHAR = re.compile(f'[{_CJK}]')
-_UNIT = re.compile(f'([{_CJK}]+)|([^\\W_]+)', re.UNICODE)
-_WORD = re.compile(r'[^\W_]+', re.UNICODE)
+_UNIT = re.compile(f'([{_CJK}]+)|([^\\W_{_CJK}]+)', re.UNICODE)
+_WORD = re.compile(f'[^\\W_{_CJK}]+', re.UNICODE)
 _SCOPES = {'all', 'source', 'translation'}
 _MODES = {'exact', 'fuzzy'}
 
@@ -217,7 +217,7 @@ def _fuzzy_cjk(run, text_normalized):
     best = None
     for match in _CJK_RUN.finditer(text_normalized):
         candidate = match.group()
-        lengths = {max(1, len(run) - 1), len(run), len(run) + 1}
+        lengths = range(max(1, len(run) - allowed), len(run) + allowed + 1)
         for length in lengths:
             if length > len(candidate):
                 continue
@@ -352,25 +352,31 @@ def _anchor_groups(query):
 
 
 def _fuzzy_candidates(connection, query, scope, cancelled):
-    fields = ('en', 'zh') if scope == 'all' else (('en',) if scope == 'source' else ('zh',))
     groups = _anchor_groups(query)
     if not groups:
         return None
-    conditions = []
-    args = []
-    for pieces in groups:
-        alternatives = []
-        for field_name in fields:
-            for piece in pieces:
-                alternatives.append(f'instr(search_norm_fold(g.{field_name}), ?) > 0')
-                args.append(piece)
-        conditions.append('(' + ' OR '.join(alternatives) + ')')
-    sql = f'''
-        SELECT g.*, s.title AS session_title
-        FROM segments g JOIN sessions s ON s.id=g.session_id
-        WHERE {' AND '.join(conditions)}
-        ORDER BY s.created_at DESC, g.seq'''
-    return connection.execute(sql, args)
+    if scope == 'all':
+        def anchor_match(en, zh):
+            norms = (normalize_text(en, fold_accents=True), normalize_text(zh, fold_accents=True))
+            return 1 if all(any(piece in norm for norm in norms for piece in pieces) for pieces in groups) else 0
+        connection.create_function('search_anchor_match', 2, anchor_match, deterministic=True)
+        sql = '''
+            SELECT g.*, s.title AS session_title
+            FROM segments g JOIN sessions s ON s.id=g.session_id
+            WHERE search_anchor_match(g.en, g.zh) = 1
+            ORDER BY s.created_at DESC, g.seq'''
+    else:
+        field_name = 'en' if scope == 'source' else 'zh'
+        def anchor_match(value):
+            norm = normalize_text(value, fold_accents=True)
+            return 1 if all(any(piece in norm for piece in pieces) for pieces in groups) else 0
+        connection.create_function('search_anchor_match', 1, anchor_match, deterministic=True)
+        sql = f'''
+            SELECT g.*, s.title AS session_title
+            FROM segments g JOIN sessions s ON s.id=g.session_id
+            WHERE search_anchor_match(g.{field_name}) = 1
+            ORDER BY s.created_at DESC, g.seq'''
+    return connection.execute(sql)
 
 
 def _connect(path):

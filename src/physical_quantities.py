@@ -17,9 +17,9 @@ _ALIASES = {'公斤':'kg','千克':'kg','克':'g','毫克':'mg','千米':'km','�
             '电子伏特':'eV','兆电子伏特':'MeV','吉电子伏特':'GeV'}
 _UNIT = (r'(?:'+ '|'.join(sorted(map(re.escape,_ALIASES),key=len,reverse=True)) +
          r'|[fpnumµmkMGT]?eV(?:/c\^?2)?|[kMGT]?Hz|km/s|km/h|m/s|'
-         r'°[CF]|[cmkµn]?m|[mkµ]?g|[mhkM]?Pa|atm|mL|L|min|h|s|K|%|‰)')
+         r'°[CF]|[mµunpf]?s|[cmkµn]?m|[mkµ]?g|[mhkM]?Pa|atm|mL|L|min|h|K|%|‰)')
 _UNIT = '(?:'+_UNIT+r')(?:\^[+\-]?\d{1,2}(?!\d))?'
-_NUMBER = r'[+\-]?(?:\d+(?:[.,]\d+)?|[.]\d+)(?:[eE][+\-]?\d+)?'
+_NUMBER = r'[+\-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:[.,]\d+)?|[.]\d+)(?:[eE][+\-]?\d+)?'
 _MEASUREMENT = re.compile(
     r'(?<![a-zA-Z0-9_.])(?P<op><=|>=|[<>≤≥±≈~])?\s*(?P<number>'+_NUMBER+
     r')(?:\s*[×x·*]\s*10\s*\^\s*(?P<exponent>[+\-]?\d+))?'
@@ -34,10 +34,14 @@ _MAX_DIGITS=512
 _MAX_EXPONENT=10000
 
 
+_THOUSANDS = re.compile(r'^[+\-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][+\-]?\d+)?$')
+
+
 def _decimal(raw, exponent=None):
     if len(raw)>_MAX_DIGITS:return None
     try:
-        number=Decimal(raw.replace(',','.'))
+        cleaned=raw.replace(',','') if _THOUSANDS.fullmatch(raw) else raw.replace(',','.')
+        number=Decimal(cleaned)
         sign,digits,power=number.as_tuple()
         if exponent is not None:
             if len(exponent.lstrip('+-'))>5:return None
@@ -78,8 +82,7 @@ def quantities(text):
         # ASCII '-' is normally consumed as the second number's sign.
         if not left[3] and right[3] and not bridge.strip() and right[0]['number'].startswith('-'):
             left[3]=right[3]
-            if left[0].end()==right[0].start('number'):
-                right[1]=abs(right[1])
+            right[1]=abs(right[1])
     for match,number,op,unit in parsed:
         numbers[(op,number)]+=1
         if unit:pairs[(number,unit)]+=1

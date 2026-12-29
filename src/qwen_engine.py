@@ -44,7 +44,7 @@ _LANG_PREFIX='language '
 
 
 def _clean_asr_text(text):
-    return re.sub(r'<\|[^>]+\|>','',str(text or '')).strip()
+    return re.sub(r'<\|[^|>]+\|>','',str(text or '')).strip()
 
 
 def normalize_language_name(language):
@@ -98,11 +98,11 @@ class QwenEngine:
         if self.context and max_prompt<512:raise ValueError(tr('领域上下文需要重新加载较大的 NPU 提示窗口'))
         self.core=ov.Core()
         if 'NPU' not in self.core.available_devices:raise RuntimeError(tr('未发现 NPU；不允许回退 CPU/GPU'))
-        self.manifest=json.loads((self.path/'manifest.json').read_text())
+        self.manifest=json.loads((self.path/'manifest.json').read_text('utf-8'))
         self.width=self.manifest['text']['width'];self.audio_width=self.manifest['audio']['width']
         self.devices={};self.models={};self.requests={}
         self.max_prompt=max_prompt
-        self.max_samples=17*16000 if max_prompt==256 else 20*16000
+        self.max_samples=17*16000 if max_prompt<=256 else 20*16000
         cache=self.path/f'cache-npu-2026.3-p{max_prompt}';cache.mkdir(exist_ok=True)
         for name in ('audio-conv','audio-encoder','text'):
             status(tr('加载 ')+name+tr(' → NPU（首次编译需等待）'))
@@ -119,7 +119,7 @@ class QwenEngine:
             self.devices[name]=devices;self.models[name]=compiled;self.requests[name]=compiled.create_infer_request()
             status(tr('{0} 就绪：{1}，{2:.1f}s').format(name, devices, time.perf_counter()-start))
         table_path=self.path/'embeddings.npy'
-        if not table_path.exists():table_path=MODEL_ROOT/'qwen3-asr-1.7b-npu/embeddings.npy'
+        if not table_path.exists():table_path=resolve_model_dir('qwen3-asr-1.7b')/'embeddings.npy'
         self.embeddings=np.load(table_path,mmap_mode='r',allow_pickle=False)
         if self.embeddings.shape[1]!=self.width:raise RuntimeError(tr('嵌入查表维度不匹配'))
         self.frontend=QwenMel()

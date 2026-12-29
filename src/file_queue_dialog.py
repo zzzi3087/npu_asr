@@ -4,7 +4,7 @@ from PySide6.QtCore import Qt,Signal
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QTreeWidget,
     QTreeWidgetItem,QProgressBar,QCheckBox,QFileDialog,QHeaderView,QComboBox,QWidget)
 from file_queue import LABELS,FINISHED,FILE_MODELS,ACTIVE,option_snapshot
-from languages import LANGUAGES,supported_language,source_languages
+from languages import LANGUAGES,supported_language,source_languages,source_language_for_model
 
 OPTION_COLUMNS=(('translate',True,tr('转录后翻译'),tr('转录后翻译：勾选后在转录完成时自动翻译；未勾选也可之后手动补译。取消勾选会停止本文件的在途翻译，保留已完成译文。')),
     ('normalize',True,tr('自动调整响度'),tr('自动调整响度：普通音频使用峰值保护的恒定增益；极轻人声夹杂高峰值时，改用轻度降噪、动态增益及响度标准化，目标约 −16 LUFS。只处理临时副本，下次转录时生效。')),
@@ -16,7 +16,7 @@ class FileTree(QTreeWidget):
     def __init__(self,parent=None):
         super().__init__(parent);self.setAcceptDrops(True)
     def dragEnterEvent(self,event):
-        if event.mimeData().hasUrls() and all(url.isLocalFile() for url in event.mimeData().urls()):event.acceptProposedAction()
+        if event.mimeData().hasUrls() and any(url.isLocalFile() for url in event.mimeData().urls()):event.acceptProposedAction()
         else:event.ignore()
     def dragMoveEvent(self,event):self.dragEnterEvent(event)
     def dropEvent(self,event):
@@ -109,7 +109,7 @@ class FileQueueDialog(QDialog):
 
     def change_asr_options(self):
         model=self.model_combo.currentData();language=self.language_combo.currentData()
-        if not supported_language(model,language):language='auto'
+        if not supported_language(model,language):language=source_language_for_model(model,language)
         self.queue.set_asr_options(model,language);self.sync_asr_options()
 
     def choose_files(self):
@@ -126,16 +126,17 @@ class FileQueueDialog(QDialog):
     def change_file_model(self,ident,combo):
         job=self.queue.find(ident)
         if not job or job['options'].get('asr_model')==combo.currentData():return
-        self.queue.set_model(ident,combo.currentData());self.refresh()
+        self.queue.set_model(ident,combo.currentData())
 
     def change_file_option(self,ident,column,enabled):
         if column>1:
-            self.queue.set_option(ident,OPTION_COLUMNS[column-1][0],enabled);self.refresh();return
+            self.queue.set_option(ident,OPTION_COLUMNS[column-1][0],enabled);return
         self.queue.set_translation(ident,enabled)
         job=self.queue.find(ident);sid=job.get('session') if job else None
         if not sid:return
         if not enabled:
-            self.window.cancel_file_translation(sid)
+            if job.get('translation_status')=='translating':
+                self.window.cancel_file_translation(sid)
         elif job['status']=='completed':
             if self.window.settings.get('translate'):
                 self.window.start_file_translation(sid,retry_failed=True)
@@ -155,6 +156,7 @@ class FileQueueDialog(QDialog):
             f'QCheckBox::indicator:checked:disabled{{background:{colors["muted"]};border-color:{colors["muted"]};}}')
         selected=self.selected();ids=[job['id'] for job in self.queue.jobs]
         if list(self.items)!=ids:
+            scroll_pos=self.tree.verticalScrollBar().value()
             self.tree.blockSignals(True);self.tree.clear();self.items={}
             for job in self.queue.jobs:
                 item=QTreeWidgetItem(self.tree);item.setData(0,Qt.ItemDataRole.UserRole,job['id']);item.setText(0,job['name']);item.setToolTip(0,job['path'])
@@ -178,6 +180,7 @@ class FileQueueDialog(QDialog):
                 self.tree.setItemWidget(item,6,combo);self.items[job['id']]=(item,progress,combo,boxes)
                 if job['id']==selected:self.tree.setCurrentItem(item)
             self.tree.blockSignals(False)
+            self.tree.verticalScrollBar().setValue(scroll_pos)
         self.tree.blockSignals(True)
         for job in self.queue.jobs:
             item,progress,combo,boxes=self.items[job['id']]
@@ -186,22 +189,27 @@ class FileQueueDialog(QDialog):
             extra={'translating':tr('翻译 %d/%d 批')%(job.get('translation_done',0),job.get('translation_total',0)),
                 'completed':tr('翻译完成'),'failed':tr('翻译失败'),'cancelled':tr('翻译已取消'),'disabled':tr('翻译关闭')}.get(translation,'')
             if extra:status+=' · '+extra
-            drift=self.queue.option_drift(job['id'])
+            drift=self.queue.option_drift_for(job)
             if drift:status+=tr(' · 待重试生效')
-            item.setText(4,status)
+            if item.text(4)!=status:item.setText(4,status)
             tips=[tr(value) for value in (job.get('error',''),job.get('translation_error','')) if value]
             if drift:tips.append(tr('当前选择的模型、响度或降噪与上次转录实际使用的不同，重试转录后生效。'))
-            item.setToolTip(4,'\n'.join(tips))
+            tip_text='\n'.join(tips)
+            if item.toolTip(4)!=tip_text:item.setToolTip(4,tip_text)
             editable=job['status'] not in ACTIVE
             locked=tr('本文件正在处理，结束后可修改；修改在下一次转录时生效。')
             combo.blockSignals(True);combo.setCurrentIndex(combo.findData(job['options'].get('asr_model','parakeet')));combo.blockSignals(False)
             combo.setEnabled(editable);combo.setToolTip(tr('本文件使用的转录模型；修改后在下一次转录（含重试）时生效。') if editable else locked)
-            combo.setStyleSheet('' if editable else dim_combo)
+            combo_style='' if editable else dim_combo
+            if combo.property('_applied_style')!=combo_style:
+                combo.setProperty('_applied_style',combo_style);combo.setStyleSheet(combo_style)
             for column,(key,default,label,tip) in enumerate(OPTION_COLUMNS,start=1):
                 box=boxes[column-1];box.blockSignals(True);box.setChecked(bool(job['options'].get(key,default)));box.blockSignals(False)
                 if column>1:
                     box.setEnabled(editable);box.setToolTip(tip if editable else locked)
-                    box.setStyleSheet('' if editable else dim_box)
+                    box_style='' if editable else dim_box
+                    if box.property('_applied_style')!=box_style:
+                        box.setProperty('_applied_style',box_style);box.setStyleSheet(box_style)
             if job['status']=='completed' and translation in ('translating','completed','failed','cancelled'):
                 percent=round(job.get('translation_percent',0))
                 progress.setValue(percent);progress.setFormat(tr('翻译 {0}%').format(percent))
@@ -228,8 +236,9 @@ class FileQueueDialog(QDialog):
         self.translate_retry_button.setEnabled(bool(job and job.get('session') and job['status'] in FINISHED
             and translation!='translating' and self.window.settings.get('translate')))
         for button in (self.up_button,self.down_button):button.setEnabled(bool(job and job['status']=='queued'))
-        self.open_button.setEnabled(bool(job and job.get('session') and self.window.history.session(job['session'])))
-        self.review_button.setEnabled(bool(job and job.get('session') and self.window.history.session(job['session'])))
+        has_session=bool(job and job.get('session') and self.window.history.session(job['session']))
+        self.open_button.setEnabled(has_session)
+        self.review_button.setEnabled(has_session)
         if not job:
             self.details.setText(tr('选择任务可查看响度、峰值、采样率和预处理结果。'));return
         def describe(options):
@@ -244,7 +253,7 @@ class FileQueueDialog(QDialog):
             lines.append(tr('当前选择：')+describe(option_snapshot(job['options'])))
             applied=job.get('applied')
             if applied:
-                if self.queue.option_drift(job['id']):
+                if self.queue.option_drift_for(job):
                     lines.append(tr('上次转录实际使用：')+describe(applied)+tr('。当前选择将在重试转录后生效。'))
                 else:lines.append(tr('上次转录实际使用：')+describe(applied))
         if job.get('translation_status'):
@@ -266,7 +275,7 @@ class FileQueueDialog(QDialog):
 
     def cancel_translation(self):
         job=self.queue.find(self.selected())
-        if job and job.get('session'):self.window.cancel_file_translation(job['session']);self.refresh()
+        if job and job.get('session'):self.window.cancel_file_translation(job['session'])
 
     def retry_translation(self):
         job=self.queue.find(self.selected())

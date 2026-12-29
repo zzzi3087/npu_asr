@@ -15,10 +15,11 @@ class DeviceInventory(QThread):
             import ctypes
             initialized=ctypes.windll.ole32.CoInitializeEx(None,0) in (0,1)
         try:
-            self.result={};self.errors={}
+            result={};errors={}
             for kind,read in [('microphone',microphone_devices),('desktop',desktop_devices)]:
-                try:self.result[kind]=read()
-                except Exception:self.result[kind]=[];self.errors[kind]=tr('无法列出设备，请检查连接后刷新。')
+                try:result[kind]=read()
+                except Exception:result[kind]=[];errors[kind]=tr('无法列出设备，请检查连接后刷新。')
+            self.result=result;self.errors=errors
         finally:
             if initialized:ctypes.windll.ole32.CoUninitialize()
 

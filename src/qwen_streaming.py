@@ -116,7 +116,9 @@ class QwenRecognizer:
         if not part:return False
         audio_end=max(self.base+4000,self.clock-self.silence)/16000
         audio_start=self.segmenter.start if held else max(self.text_end,self.base/16000)
-        audio_start=min(max(self.base/16000,audio_start),max(self.base/16000,audio_end))
+        if not held:
+            audio_start=max(self.base/16000,audio_start)
+        audio_start=min(max(0.,audio_start),max(0.,audio_end))
         cut=len(part.text);total=max(1,len(combined))
         finish=audio_start+max(0.,audio_end-audio_start)*cut/total
         finish=min(audio_end,max(audio_start+.001,finish))
@@ -141,7 +143,7 @@ class QwenRecognizer:
             # Advance the agreement cursor over the promoted preview prefix.
             # Later rolling revisions can no longer publish those words again.
             keys=[normalized(match.group()) for match in UNITS.finditer(forced_preview)]
-            if keys and not (self.agreement.confirmed and self.agreement.confirmed[-len(keys):]==keys):
+            if keys:
                 self.agreement.confirmed.extend(keys)
         self.segmenter.start=finish;self.segmenter.end=audio_end
         self.commit(event)

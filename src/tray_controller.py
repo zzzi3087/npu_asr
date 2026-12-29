@@ -22,10 +22,14 @@ class TrayController(QObject):
         self.menu.addSeparator()
         self.quit_action=self.menu.addAction(tr('退出'),window.request_quit)
         self.menu.aboutToShow.connect(self.refresh)
-        if self.factory.isSystemTrayAvailable():
-            self.icon=self.factory(window.windowIcon(),window)
+        self._ensure_icon()
+
+    def _ensure_icon(self):
+        if self.icon is None and self.factory.isSystemTrayAvailable():
+            self.icon=self.factory(self.window.windowIcon(),self.window)
             self.icon.setContextMenu(self.menu)
             self.icon.activated.connect(self.activated)
+            self._key=None
             self.refresh();self.icon.show()
 
     @property
@@ -33,6 +37,8 @@ class TrayController(QObject):
         return self.icon is not None and self.factory.isSystemTrayAvailable()
 
     def refresh(self):
+        if self.icon is None and self.factory.isSystemTrayAvailable():
+            self._ensure_icon();return
         w=self.window
         key=(w.start.text(),w.start.isEnabled(),w.capturing,w.downloading,w.closing,w.file_queue.active,w.desktop.options['enabled'])
         if key==self._key:return

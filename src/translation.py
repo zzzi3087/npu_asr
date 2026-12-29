@@ -61,7 +61,7 @@ def credential_slot(profile):
 def get_key(profile):
     # A changed destination never inherits the old provider's credentials.
     value = keyring.get_password(SERVICE,credential_slot(profile)) or ''
-    if not value and profile['id']=='deepseek' and urlsplit(endpoint(profile)).netloc.lower()=='api.deepseek.com':
+    if not value and profile['id']=='deepseek' and (urlsplit(endpoint(profile)).hostname or '').lower()=='api.deepseek.com':
         value = os.environ.get('DEEPSEEK_API_KEY','') or keyring.get_password(SERVICE,'deepseek') or ''
     return value
 
@@ -96,12 +96,27 @@ def request_payload(profile, text, context, key):
 
 
 def parse_translation(protocol, data):
+    if not isinstance(data,dict):
+        raise ValueError('响应格式不兼容或没有文本，请检查接口格式和模型')
     if protocol=='anthropic':
-        blocks = data['content']
-        text = ''.join(b.get('text','') for b in blocks if b.get('type')=='text')
+        blocks = data.get('content')
+        if not isinstance(blocks,list):
+            raise ValueError('响应格式不兼容或没有文本，请检查接口格式和模型')
+        text = ''.join(b.get('text','') for b in blocks if isinstance(b,dict) and b.get('type')=='text' and isinstance(b.get('text',''),str))
     else:
-        content = data['choices'][0]['message'].get('content')
-        text = content if isinstance(content,str) else ''.join(b.get('text','') for b in content or [] if b.get('type') in ('text','output_text'))
+        choices = data.get('choices')
+        if not isinstance(choices,list) or not choices or not isinstance(choices[0],dict):
+            raise ValueError('响应格式不兼容或没有文本，请检查接口格式和模型')
+        message = choices[0].get('message')
+        if not isinstance(message,dict):
+            raise ValueError('响应格式不兼容或没有文本，请检查接口格式和模型')
+        content = message.get('content')
+        if isinstance(content,str):
+            text = content
+        elif isinstance(content,list):
+            text = ''.join(b.get('text','') for b in content if isinstance(b,dict) and b.get('type') in ('text','output_text') and isinstance(b.get('text',''),str))
+        else:
+            text = ''
     if not text.strip():
         raise ValueError('服务返回了空的翻译文本')
     return text.strip()
@@ -425,25 +440,40 @@ class MissingTranslations(TranslationResponseError):
 
 def response_text(protocol, data):
     """Final answer only: reasoning/thinking blocks and reasoning_content are ignored."""
-    if protocol == 'anthropic':
-        blocks = data.get('content') or []
-        return ''.join(b.get('text','') for b in blocks if isinstance(b,dict) and b.get('type')=='text')
-    choices = data.get('choices') or []
-    if not choices:
+    if not isinstance(data, dict):
         return ''
-    content = (choices[0].get('message') or {}).get('content')
+    if protocol == 'anthropic':
+        blocks = data.get('content')
+        if not isinstance(blocks, list):
+            return ''
+        return ''.join(b.get('text','') for b in blocks
+            if isinstance(b,dict) and b.get('type')=='text' and isinstance(b.get('text',''),str))
+    choices = data.get('choices')
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return ''
+    message = choices[0].get('message')
+    if not isinstance(message, dict):
+        return ''
+    content = message.get('content')
     if isinstance(content,str):
         return content
-    return ''.join(b.get('text','') for b in content or []
-        if isinstance(b,dict) and b.get('type') in ('text','output_text'))
+    if not isinstance(content, list):
+        return ''
+    return ''.join(b.get('text','') for b in content
+        if isinstance(b,dict) and b.get('type') in ('text','output_text') and isinstance(b.get('text',''),str))
 
 
 def response_truncated(protocol, data):
     try:
+        if not isinstance(data, dict):
+            return False
         if protocol == 'anthropic':
             return data.get('stop_reason') == 'max_tokens'
-        return (data['choices'][0].get('finish_reason') in ('length','max_tokens'))
-    except (KeyError,IndexError,TypeError):
+        choices = data.get('choices')
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            return False
+        return (choices[0].get('finish_reason') in ('length','max_tokens'))
+    except (KeyError,IndexError,TypeError,AttributeError):
         return False
 
 
@@ -529,6 +559,19 @@ def http_error_message(status):
     return f'HTTP {status} · '+descriptions.get(status,'服务暂不可用')
 
 
+def _retry_after_delay(response, default, cap=10.0):
+    headers = getattr(response, 'headers', None) or {}
+    raw = headers.get('Retry-After') if hasattr(headers, 'get') else None
+    if raw is not None:
+        try:
+            value = float(str(raw).strip())
+            if value > 0:
+                return min(cap, value)
+        except (ValueError, TypeError):
+            pass
+    return default
+
+
 class Translator(QThread):
     result = Signal(str,str,str,bool)
 
@@ -579,19 +622,20 @@ class Translator(QThread):
                         response = client.post(url,headers=headers,json=body,
                             timeout=(3,5) if profile.get('_provisional') else (8,20),allow_redirects=False)
                         if response.status_code!=200:
-                            descriptions = {400:'请求参数或模型不兼容',401:'密钥无效或缺失',402:'账户余额不足',
-                                403:'没有模型权限',404:'地址或模型不存在',429:'请求受到限流',529:'服务繁忙'}
-                            error = f'HTTP {response.status_code} · '+descriptions.get(response.status_code,'服务暂不可用')
+                            error = http_error_message(response.status_code)
                             if response.status_code not in (408,429,500,502,503,504,529):
                                 break
+                            delay = _retry_after_delay(response, attempt + 1)
                         else:
                             translated = parse_translation(profile['protocol'],response.json())
                             break
                     except requests.RequestException:
                         error = '连接失败或超时，请检查 API 地址和网络'
-                    except (ValueError,KeyError,TypeError,IndexError):
+                        delay = attempt + 1
+                    except (ValueError,KeyError,TypeError,IndexError,AttributeError):
                         error = '响应格式不兼容或没有文本，请检查接口格式和模型'
                         break
                     if attempt<attempts-1:
-                        self.shutdown.wait(attempt+1)
-                self.result.emit(sid,segment,translated or error,bool(translated))
+                        self.shutdown.wait(delay)
+                if not self.shutdown.is_set() or translated:
+                    self.result.emit(sid,segment,translated or error,bool(translated))

@@ -24,11 +24,13 @@ class RemoteTar(io.RawIOBase):
             base=self.pos//65536*65536
             if base not in self.cache:
                 end=min(self.length-1,base+65535)
-                r=requests.get(URL+'?rangeblock='+str(base),headers={'Range':f'bytes={base}-{end}'},timeout=30)
+                r=requests.get(URL+'?rangeblock='+str(base),headers={'Range':f'bytes={base}-{end}','Accept-Encoding':'identity'},timeout=30)
                 r.raise_for_status()
-                assert r.status_code==206 and r.headers.get('Content-Range','').startswith(f'bytes {base}-'),r.headers
+                if r.status_code!=206 or not r.headers.get('Content-Range','').startswith(f'bytes {base}-'):
+                    raise RuntimeError(f'Unexpected range response: {r.status_code} {r.headers}')
                 self.cache[base]=r.content
             data=self.cache[base];off=self.pos-base;n=min(size,len(data)-off)
+            if n<=0:raise RuntimeError('Short HTTP 206 range response')
             result.append(data[off:off+n]);self.pos+=n;size-=n
         return b''.join(result)
 stream=RemoteTar();tar=tarfile.open(fileobj=stream,mode='r:')
@@ -36,12 +38,14 @@ found=[]
 for item in tar:
     print(item.name,item.size,item.offset_data,flush=True)
     if item.name.endswith('tokenizer.model'):
-        assert item.size<2**20
+        if item.size>=2**20:raise RuntimeError(f'Unexpected tokenizer size: {item.size}')
         data=tar.extractfile(item).read();path=MODEL_DIR/'tokenizer.model'
-        assert hashlib.sha256(data).hexdigest()=='5a3a82c48998709f9bc9f5db2924d99a899d20bf82550ca52272da7c7557b0a0'
+        digest=hashlib.sha256(data).hexdigest()
+        if digest!='5a3a82c48998709f9bc9f5db2924d99a899d20bf82550ca52272da7c7557b0a0':
+            raise RuntimeError(f'SHA-256 mismatch: {digest}')
         MODEL_DIR.mkdir(parents=True,exist_ok=True)
         partial=path.with_suffix('.model.part');partial.write_bytes(data);partial.replace(path)
-        found.append({'file':str(path),'archive_member':item.name,'sha256':hashlib.sha256(data).hexdigest()})
-assert len(found)==1
-(MODEL_DIR/'tokenizer-source.json').write_text(json.dumps({'archive_url':URL,'revision':REV,'artifacts':found},indent=2))
+        found.append({'file':path.name,'archive_member':item.name,'sha256':digest})
+if len(found)!=1:raise RuntimeError(f'Expected exactly 1 tokenizer.model, found {len(found)}')
+(MODEL_DIR/'tokenizer-source.json').write_text(json.dumps({'archive_url':URL,'revision':REV,'artifacts':found},indent=2),'utf-8')
 print(json.dumps(found),flush=True)

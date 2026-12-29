@@ -215,7 +215,7 @@ class TextAssembler:
                 # to join continuations, preserving genuine complete sentences.
                 right=text.lstrip()
                 continuing=(not complete_text(self.text,language) or joins_continuation(self.text,right,language))
-                if continuing:self.text=re.sub(r'[.!?。！？]+(?=[\"\'”’）)\]}」』》]*$)','',self.text)
+                if continuing:self.text=re.sub(r'[.!?。！？؟۔।॥;;]+(?=[\"\'”’）)\]}」』》]*$)','',self.text)
             self.language=language;self.text=join_text(self.text,text.strip());self.end=end
             self.window_tail=False
             original=self.text;span_language=rule_language(original,language);spans=list(sentence_spans(original,span_language));consumed=0
@@ -239,6 +239,8 @@ class TextAssembler:
                 self.text=''
                 self.window_tail=False
             self.next_check=now+max(.032,wait-idle) if self.text else float('inf')
+        else:
+            self.next_check=float('inf')
         return output
 
     def event(self,text,start,end,reason):

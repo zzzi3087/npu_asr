@@ -240,13 +240,18 @@ def _forced_complete(part,language):
 def _comma_part(text,language,word_limit):
     """Last safe comma/clause boundary within the bounded word budget."""
     guards=rule_language(text,language)
+    token_ends=[span_end for _,span_end in lexical_spans(text)]
     for match in reversed(list(COMMA.finditer(text))):
         start,end=match.span()
         if start>0 and end<len(text) and text[start-1].isdigit() and text[end].isdigit():
             continue  # "1,234" is a number, not a clause boundary.
         part=text[:end].strip();tail=text[end:].strip()
         if not part or not tail:continue
-        words=lexical_word_count(part)
+        part_len=len(part)
+        words=0
+        for token_end in token_ends:
+            if token_end<=part_len:words+=1
+            else:break
         if words<=0 or words>word_limit:continue
         if not _forced_complete(part,guards):continue
         if _weak_tail(part):continue

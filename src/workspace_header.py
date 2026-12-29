@@ -61,9 +61,11 @@ class WorkspaceHeader(QWidget):
         finally:
             self._adapting=False
 
+    def invalidate_thresholds(self):
+        self._wide_required=None;self._compact_required=None;self._configured=None;self.layout_mode=None
+
     def showEvent(self,event):
         super().showEvent(event)
-        self._wide_required=None;self._compact_required=None;self._configured=None
         self.adapt()
 
     def _apply(self,mode):
@@ -76,16 +78,16 @@ class WorkspaceHeader(QWidget):
             self.grid.setRowStretch(row,0);self.grid.setRowMinimumHeight(row,0)
         if mode in ('wide','compact'):
             self.grid.addWidget(self.title_group,0,0,Qt.AlignmentFlag.AlignVCenter)
-            self.grid.addWidget(self.selection,0,1,Qt.AlignmentFlag.AlignVCenter)
-            self.grid.addWidget(self.translation,0,2,Qt.AlignmentFlag.AlignVCenter)
+            if self.selection is not None:self.grid.addWidget(self.selection,0,1,Qt.AlignmentFlag.AlignVCenter)
+            if self.translation is not None:self.grid.addWidget(self.translation,0,2,Qt.AlignmentFlag.AlignVCenter)
             self.grid.setColumnStretch(3,1)
             self.grid.addWidget(self.status,0,4,Qt.AlignmentFlag.AlignVCenter)
             self.grid.addWidget(self.controls,0,5,Qt.AlignmentFlag.AlignVCenter)
         else:
             # Tight windows keep selectors and actions on one compact row each.
             self.grid.addWidget(self.title_group,0,0,Qt.AlignmentFlag.AlignVCenter)
-            self.grid.addWidget(self.selection,0,1,Qt.AlignmentFlag.AlignVCenter)
-            self.grid.addWidget(self.translation,0,2,Qt.AlignmentFlag.AlignVCenter)
+            if self.selection is not None:self.grid.addWidget(self.selection,0,1,Qt.AlignmentFlag.AlignVCenter)
+            if self.translation is not None:self.grid.addWidget(self.translation,0,2,Qt.AlignmentFlag.AlignVCenter)
             self.grid.setColumnStretch(3,1)
             self.grid.addWidget(self.status,1,0,Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignVCenter)
             self.grid.addWidget(self.controls,1,1,1,3,Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter)
@@ -99,5 +101,11 @@ class WorkspaceHeader(QWidget):
 
     def event(self,event):
         result=super().event(event)
-        if hasattr(self,'grid') and event.type() in (QEvent.Type.LayoutRequest,QEvent.Type.FontChange,QEvent.Type.StyleChange):self.adapt()
+        if hasattr(self,'grid'):
+            kind=event.type()
+            if kind in (QEvent.Type.FontChange,QEvent.Type.StyleChange):
+                self._wide_required=None;self._compact_required=None;self._configured=None
+                self.adapt()
+            elif kind==QEvent.Type.LayoutRequest and not self._adapting:
+                self.adapt()
         return result

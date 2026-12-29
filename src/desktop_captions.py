@@ -31,35 +31,53 @@ class DesktopCaptions(QWidget):
         self.options={};self.pairs=();self.preview=False;self._pending=False;self._building=False;self._shutdown=False
         self.partial='';self.live_active=False
         self.show_source=self.show_translation=True
-        self._key=None;self._image=QImage();self._glyphs=OrderedDict();self._drag=None
+        self._key=None;self._image=QImage();self._pairs_key=None;self._pairs_image=QImage();self._pairs_height=0;self._pairs_scale=1.
+        self._glyphs=OrderedDict();self._drag=None
         self.adjusting=False
+        self._refresh_timer=QTimer(self,singleShot=True,interval=0)
+        self._refresh_timer.timeout.connect(self._rebuild)
         self._adjust_timeout=QTimer(self,singleShot=True,interval=20000)
         self._adjust_timeout.timeout.connect(self.end_adjustment)
         self.rebuild_count=0;self.paint_count=0
         self._watched_screens=set()
         for screen in QGuiApplication.screens():self._watch_screen(screen)
         self.configure(options)
-        QGuiApplication.instance().screenAdded.connect(self._screen_changed)
-        QGuiApplication.instance().screenRemoved.connect(self._screen_changed)
+        app=QGuiApplication.instance()
+        if app is not None:
+            app.screenAdded.connect(self._screen_changed)
+            app.screenRemoved.connect(self._screen_removed)
 
     def configure(self,options,preview=False):
         options=normalize_desktop_captions(options)
         old=self.options;self.options=options;self.preview=preview
         if not options['enabled'] or old.get('locked')!=options['locked']:
             self._drag=None;self.adjusting=False;self._adjust_timeout.stop()
-        self._sync_input()
-        if old.get('topmost')!=options['topmost']:
-            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint,options['topmost'])
-        if any(old.get(k)!=options[k] for k in ('source_font','translation_font','source_size','translation_size','preview_font','preview_size','bold')):
-            self._glyphs.clear()
+        passthrough=self.options['locked'] and not self.adjusting
+        flags=self.windowFlags()
+        new_flags=flags
+        if options['topmost']:new_flags|=Qt.WindowType.WindowStaysOnTopHint
+        else:new_flags&=~Qt.WindowType.WindowStaysOnTopHint
+        if passthrough:new_flags|=Qt.WindowType.WindowTransparentForInput
+        else:new_flags&=~Qt.WindowType.WindowTransparentForInput
+        if new_flags!=flags:
+            was_visible=self.isVisible()
+            self.setWindowFlags(new_flags)
+            if was_visible and options['enabled']:self.show()
+        self._sync_cursor(passthrough)
         self.request_refresh()
+
+    def _sync_cursor(self,passthrough=None):
+        if passthrough is None:passthrough=self.options['locked'] and not self.adjusting
+        if passthrough:self.unsetCursor()
+        else:self.setCursor(Qt.CursorShape.ClosedHandCursor if self._drag is not None else Qt.CursorShape.OpenHandCursor)
 
     def _sync_input(self):
         passthrough=self.options['locked'] and not self.adjusting
         if bool(self.windowFlags() & Qt.WindowType.WindowTransparentForInput)!=passthrough:
+            was_visible=self.isVisible()
             self.setWindowFlag(Qt.WindowType.WindowTransparentForInput,passthrough)
-        if passthrough:self.unsetCursor()
-        else:self.setCursor(Qt.CursorShape.ClosedHandCursor if self._drag is not None else Qt.CursorShape.OpenHandCursor)
+            if was_visible and self.options['enabled']:self.show()
+        self._sync_cursor(passthrough)
 
     def begin_adjustment(self):
         if self._shutdown or not self.options['enabled']:return
@@ -84,15 +102,18 @@ class DesktopCaptions(QWidget):
     def set_partial(self,text,active=True):
         text=str(text).strip()[:8192];active=bool(active)
         if (text,active)==(self.partial,self.live_active):return
+        prev_active=self.live_active
         self.partial=text;self.live_active=active
-        if self.options['preview_enabled']:self.request_refresh()
+        if self.options['preview_enabled'] or (active!=prev_active and not self.options['locked']):
+            self.request_refresh()
 
     def request_refresh(self):
         if self._shutdown:return
         if not self.options['enabled']:
+            self._refresh_timer.stop();self._pending=False
             self.hide();return
         if not self._pending:
-            self._pending=True;QTimer.singleShot(0,self._rebuild)
+            self._pending=True;self._refresh_timer.start(0)
 
     def _screen(self):
         screens=QGuiApplication.screens()
@@ -100,6 +121,12 @@ class DesktopCaptions(QWidget):
         if selected is None and self.options['x'] is not None and self.options['bottom'] is not None:
             selected=QGuiApplication.screenAt(QPointF(self.options['x'],self.options['bottom']-1).toPoint())
         return selected or QGuiApplication.primaryScreen()
+
+    def _screen_removed(self,screen):
+        self._watched_screens.discard(screen)
+        try:screen.availableGeometryChanged.disconnect(self._screen_changed)
+        except (TypeError,RuntimeError):pass
+        if not self._shutdown:self._key=None;self.request_refresh()
 
     def _screen_changed(self,*_):
         for screen in QGuiApplication.screens():self._watch_screen(screen)
@@ -171,45 +198,71 @@ class DesktopCaptions(QWidget):
         if not pairs and not live:
             if self.adjusting:live=tr('拖动这行文字调整位置')
             else:self.hide();return
-        screen=self._screen();area=screen.availableGeometry()
+        screen=self._screen()
+        if screen is None:
+            self.hide();return
+        area=screen.availableGeometry()
         width=min(self.options['width'],max(160,area.width()-32));max_height=max(80,area.height()-32)
         dpr=self.devicePixelRatioF()
         drawing=tuple((k,v) for k,v in self.options.items() if k not in ('enabled','topmost','screen','x','bottom'))
+        pairs_drawing=tuple((k,v) for k,v in drawing if not k.startswith('preview_'))
         key=(pairs,live,drawing,width,max_height,dpr,self.adjusting)
         self._building=True
         try:
             if key!=self._key:
-                padding=12+self.options['outline_width'];y=padding;blocks=[]
-                for n,(source,translation) in enumerate(pairs):
-                    if n:y+=self.options['sentence_gap']
-                    previous=False
-                    for kind,text in [('source',source),('translation',translation)]:
-                        if not text:continue
-                        if previous:y+=self.options['bilingual_gap']
-                        path,height=self._text_path(text,self._font(kind),width-2*padding)
-                        blocks.append((path,QColor(self.options[kind+'_color']),y));y+=height
-                        previous=True
+                padding=12+self.options['outline_width']
+                pen=QPen(QColor(self.options['outline_color']),2*self.options['outline_width'],Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap,Qt.PenJoinStyle.RoundJoin)
+                def draw_block(painter,path,color,top,scale):
+                    painter.save();painter.translate(padding,top)
+                    if movable:
+                        halo=QPen(QColor(0,0,0,1),pen.widthF()+6/scale,
+                            Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap,Qt.PenJoinStyle.RoundJoin)
+                        painter.strokePath(path,halo)
+                    if self.options['outline_width']:painter.strokePath(path,pen)
+                    painter.fillPath(path,color);painter.restore()
+                # Cache confirmed bilingual pairs separately so partial ASR ticks
+                # only lay out and rasterize the single preview line.
+                pairs_key=(pairs,pairs_drawing,width,dpr,movable)
+                if pairs_key!=self._pairs_key:
+                    py=padding;pair_blocks=[]
+                    for n,(source,translation) in enumerate(pairs):
+                        if n:py+=self.options['sentence_gap']
+                        previous=False
+                        for kind,text in [('source',source),('translation',translation)]:
+                            if not text:continue
+                            if previous:py+=self.options['bilingual_gap']
+                            path,height=self._text_path(text,self._font(kind),width-2*padding)
+                            pair_blocks.append((path,QColor(self.options[kind+'_color']),py));py+=height
+                            previous=True
+                    self._pairs_height=py if pair_blocks else 0.
+                    if pair_blocks:
+                        p_natural=math.ceil(py+padding)
+                        p_image=QImage(math.ceil(width*dpr),math.ceil(p_natural*dpr),QImage.Format.Format_ARGB32_Premultiplied)
+                        p_image.setDevicePixelRatio(dpr);p_image.fill(Qt.GlobalColor.transparent)
+                        p_painter=QPainter(p_image);p_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                        for path,color,top in pair_blocks:
+                            draw_block(p_painter,path,color,top,1.)
+                        p_painter.end()
+                        self._pairs_image=p_image
+                    else:
+                        self._pairs_image=QImage()
+                    self._pairs_key=pairs_key
+                y=self._pairs_height if self._pairs_height else padding
+                live_block=None
                 if live:
                     if pairs:y+=self.options['preview_gap']
                     path,height=self._text_path(live,self._font('preview'),width-2*padding,max_lines=1)
-                    blocks.append((path,QColor(self.options['preview_color']),y));y+=height
+                    live_block=(path,QColor(self.options['preview_color']),y);y+=height
                 natural_height=math.ceil(y+padding);scale=min(1.,max_height/natural_height)
                 height=math.ceil(natural_height*scale)
                 image=QImage(math.ceil(width*dpr),math.ceil(height*dpr),QImage.Format.Format_ARGB32_Premultiplied)
                 image.setDevicePixelRatio(dpr);image.fill(Qt.GlobalColor.transparent)
                 painter=QPainter(image);painter.setRenderHint(QPainter.RenderHint.Antialiasing)
                 painter.translate(width*(1-scale)/2,0);painter.scale(scale,scale)
-                pen=QPen(QColor(self.options['outline_color']),2*self.options['outline_width'],Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap,Qt.PenJoinStyle.RoundJoin)
-                if movable:
-                    # Windows routes mouse input through pixels with zero alpha.
-                    # Extend only the glyph outlines, by three logical screen pixels.
-                    halo=QPen(QColor(0,0,0,1),pen.widthF()+6/scale,
-                        Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap,Qt.PenJoinStyle.RoundJoin)
-                for path,color,top in blocks:
-                    painter.save();painter.translate(padding,top)
-                    if movable:painter.strokePath(path,halo)
-                    if self.options['outline_width']:painter.strokePath(path,pen)
-                    painter.fillPath(path,color);painter.restore()
+                if not self._pairs_image.isNull():
+                    painter.drawImage(QPointF(0,0),self._pairs_image)
+                if live_block is not None:
+                    draw_block(painter,live_block[0],live_block[1],live_block[2],scale)
                 painter.end();self._image=image;self._key=key;self.rebuild_count+=1
                 self.resize(width,height);self.update()
             x=self.options['x'];bottom=self.options['bottom']
@@ -223,15 +276,27 @@ class DesktopCaptions(QWidget):
 
     def paintEvent(self,event):
         self.paint_count+=1
-        painter=QPainter(self);painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        painter.fillRect(self.rect(),Qt.GlobalColor.transparent)
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-        if not self._image.isNull():painter.drawImage(QPointF(0,0),self._image)
+        painter=QPainter(self)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        if not self._image.isNull():
+            dirty=event.rect()
+            painter.drawImage(dirty,self._image,dirty)
+        else:
+            painter.fillRect(event.rect(),Qt.GlobalColor.transparent)
 
     def event(self,event):
         result=super().event(event)
-        if event.type()==QEvent.Type.DevicePixelRatioChange and hasattr(self,'_pending'):self.request_refresh()
+        kind=event.type()
+        if kind==QEvent.Type.DevicePixelRatioChange and hasattr(self,'_pending'):
+            self.request_refresh()
+        elif kind in (QEvent.Type.UngrabMouse,QEvent.Type.WindowDeactivate) and getattr(self,'_drag',None) is not None:
+            self._drag=None;self._sync_cursor()
         return result
+
+    def hideEvent(self,event):
+        if self._drag is not None:
+            self._drag=None;self._sync_cursor()
+        super().hideEvent(event)
 
     def mousePressEvent(self,event):
         if (self.adjusting or not self.options['locked']) and event.button()==Qt.MouseButton.LeftButton:
@@ -249,24 +314,42 @@ class DesktopCaptions(QWidget):
     def mouseReleaseEvent(self,event):
         if self._drag is not None and event.button()==Qt.MouseButton.LeftButton:
             self._drag=None;screen=QGuiApplication.screenAt(event.globalPosition().toPoint()) or self._screen()
-            area=screen.availableGeometry()
-            x=max(area.left(),min(self.x(),area.right()+1-self.width()))
-            y=max(area.top(),min(self.y(),area.bottom()+1-self.height()))
-            position=dict(x=x,bottom=y+self.height(),screen=screen.name())
-            self.options.update(position)
-            self.end_adjustment();self._sync_input()
-            self.position_changed.emit(position);self.request_refresh();event.accept()
+            if screen is not None:
+                area=screen.availableGeometry()
+                x=max(area.left(),min(self.x(),area.right()+1-self.width()))
+                y=max(area.top(),min(self.y(),area.bottom()+1-self.height()))
+                position=dict(x=x,bottom=y+self.height(),screen=screen.name())
+                self.options.update(position)
+                self.position_changed.emit(position)
+            if self.adjusting:self.end_adjustment()
+            else:self._sync_cursor()
+            self.request_refresh();event.accept()
 
     def contextMenuEvent(self,event):
         if self.adjusting:self.end_adjustment();event.accept();return
         if self.options['locked']:return
         menu=QMenu(self)
-        menu.addAction(tr('锁定位置并穿透鼠标')).triggered.connect(lambda:self.locked_requested.emit(True))
-        menu.addAction(tr('隐藏桌面字幕')).triggered.connect(lambda:self.enabled_requested.emit(False))
-        menu.exec(event.globalPos())
+        try:
+            menu.addAction(tr('锁定位置并穿透鼠标')).triggered.connect(lambda:self.locked_requested.emit(True))
+            menu.addAction(tr('隐藏桌面字幕')).triggered.connect(lambda:self.enabled_requested.emit(False))
+            menu.exec(event.globalPos())
+        finally:
+            menu.deleteLater()
 
     def shutdown(self):
-        self._shutdown=True;self._adjust_timeout.stop();self.close()
+        self._shutdown=True;self._pending=False
+        self._refresh_timer.stop();self._adjust_timeout.stop()
+        app=QGuiApplication.instance()
+        if app is not None:
+            for sig,slot in ((app.screenAdded,self._screen_changed),(app.screenRemoved,self._screen_removed)):
+                try:sig.disconnect(slot)
+                except (TypeError,RuntimeError):pass
+        for screen in tuple(self._watched_screens):
+            try:screen.availableGeometryChanged.disconnect(self._screen_changed)
+            except (TypeError,RuntimeError):pass
+        self._watched_screens.clear()
+        self._glyphs.clear();self._image=QImage();self._pairs_image=QImage()
+        self.close()
 
     def closeEvent(self,event):
         if not self._shutdown:self.enabled_requested.emit(False)

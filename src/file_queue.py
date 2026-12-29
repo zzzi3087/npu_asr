@@ -1,6 +1,7 @@
 """Event-driven, persistent serial file queue. No credentials or audio copies."""
 from i18n import tr
 import json
+import os
 from pathlib import Path
 import uuid
 from PySide6.QtCore import QObject,Signal,QTimer
@@ -50,26 +51,37 @@ class FileQueue(QObject):
         if self.path.exists():
             try:
                 data=json.loads(self.path.read_text('utf-8'))
+                if not isinstance(data,dict):raise ValueError('invalid queue root')
                 self.asr_options=file_asr_options(data.get('asr_options'))
-                for raw in data.get('jobs',[])[:1000]:
+                jobs=data.get('jobs',[])
+                if not isinstance(jobs,list):jobs=[]
+                for raw in jobs[:1000]:
                     if not isinstance(raw,dict) or not raw.get('id') or not raw.get('path'):continue
                     if raw.get('status') in ACTIVE:raw['status']='interrupted';raw['error']=tr('上次退出时未完成，可重试；已生成的字幕保留在历史中')
                     if raw.get('status') not in LABELS:continue
                     if not isinstance(raw.get('options'),dict):raw['options']={}
                     raw['options'].update(file_asr_options(raw['options']))
                     self.jobs.append(raw)
-                self.preprocessing.update({k:bool(data.get('preprocessing',{}).get(k,v)) for k,v in self.preprocessing.items()})
+                preprocessing=data.get('preprocessing')
+                if isinstance(preprocessing,dict):
+                    self.preprocessing.update({k:bool(preprocessing.get(k,v)) for k,v in self.preprocessing.items()})
                 # Reopening the app must never start reading personal files unattended.
                 self.paused=bool(self.jobs)
             except (ValueError,OSError,TypeError):self.paused=True
 
     def save(self):
+        temp=self.path.with_suffix('.tmp')
         try:
             self.path.parent.mkdir(parents=True,exist_ok=True)
-            temp=self.path.with_suffix('.tmp')
-            temp.write_text(json.dumps({'version':2,'asr_options':self.asr_options,'preprocessing':self.preprocessing,'jobs':self.jobs},ensure_ascii=False,allow_nan=False),encoding='utf-8')
+            with temp.open('w',encoding='utf-8') as handle:
+                handle.write(json.dumps({'version':2,'asr_options':self.asr_options,'preprocessing':self.preprocessing,'jobs':self.jobs},ensure_ascii=False,allow_nan=False))
+                handle.flush()
+                os.fsync(handle.fileno())
             temp.replace(self.path)
-        except OSError:self.error.emit(tr('文件队列未能保存，请检查本机磁盘空间；本次运行仍可继续处理'))
+        except (OSError,ValueError,TypeError):
+            try:temp.unlink(missing_ok=True)
+            except OSError:pass
+            self.error.emit(tr('文件队列未能保存，请检查本机磁盘空间；本次运行仍可继续处理'))
 
     def set_asr_options(self,model,language):
         options=file_asr_options({'asr_model':model,'source_language':language},strict=True)
@@ -94,7 +106,8 @@ class FileQueue(QObject):
             self.jobs.append({'id':uuid.uuid4().hex,'path':str(path),'name':path.name,'options':snapshot,
                 'status':'queued','percent':0,'stage_percent':0,'session':None,'error':'','analysis':None})
             known.add(str(path));count+=1
-        self.save();self.changed.emit();self.schedule()
+        if count:
+            self.save();self.changed.emit();self.schedule()
         return count
 
     def set_translation(self,ident,enabled):
@@ -107,24 +120,27 @@ class FileQueue(QObject):
         if key not in ('normalize','highpass'):return False
         job=self.find(ident)
         # A running job already received its preprocessing snapshot.
-        if not job or job['status'] in ACTIVE:return False
+        if not job or ident==self.active or job['status'] in ACTIVE:return False
         job['options'][key]=bool(enabled)
         self.save();self.changed.emit();return True
 
     def set_model(self,ident,model):
         job=self.find(ident)
         # A running job already loaded the model it was dispatched with.
-        if not job or job['status'] in ACTIVE:return False
+        if not job or ident==self.active or job['status'] in ACTIVE:return False
         job['options'].update(file_asr_options({'asr_model':model,
             'source_language':job['options'].get('source_language','auto')}))
         self.save();self.changed.emit();return True
 
-    def option_drift(self,ident):
+    def option_drift_for(self,job):
         """Options that no longer match what the last run actually used."""
-        job=self.find(ident)
         if not job or not job.get('applied'):return []
         current=option_snapshot(job['options'])
         return [key for key in OPTION_KEYS if current[key]!=job['applied'].get(key)]
+
+    def option_drift(self,ident):
+        """Options that no longer match what the last run actually used."""
+        return self.option_drift_for(self.find(ident))
 
     def find(self,ident):return next((job for job in self.jobs if job['id']==ident),None)
 
@@ -158,8 +174,14 @@ class FileQueue(QObject):
         if not job or ident!=self.active:return
         if kind=='analysis':job['analysis']=value;self.save()
         elif kind=='progress':
+            stage=value.get('stage')
+            if stage=='completed':
+                # Defer terminal status/100% until kind=='done' so cleanup errors
+                # cannot leave a failed job marked 100% or bypass ACTIVE guards.
+                return
             job.update({k:v for k,v in value.items() if k!='stage'})
-            previous=job['status'];job['status']=value['stage']
+            previous=job['status']
+            if stage in LABELS:job['status']=stage
             if previous!=job['status']:self.save()
         elif kind=='done':
             job.update(status=value['status'],error=tr(value.get('error','')))

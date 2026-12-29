@@ -99,7 +99,8 @@ class SearchDialog(QDialog):
     def showEvent(self, event):
         super().showEvent(event)
         self.query.setFocus()
-        self._start_search()
+        if self.query.text().strip() and self._last_response is None:
+            self._start_search()
 
     def _schedule(self, *_):
         self._request_id += 1
@@ -153,7 +154,9 @@ class SearchDialog(QDialog):
         bridge.finished.emit(request_id, response)
 
     def _finished(self, request_id, response):
-        self._bridges.pop(request_id, None)
+        bridge = self._bridges.pop(request_id, None)
+        if bridge is not None:
+            bridge.deleteLater()
         if request_id != self._request_id or response.cancelled:
             return
         self._last_response = response
@@ -162,7 +165,9 @@ class SearchDialog(QDialog):
         self.render_response(response)
 
     def _failed(self, request_id, error):
-        self._bridges.pop(request_id, None)
+        bridge = self._bridges.pop(request_id, None)
+        if bridge is not None:
+            bridge.deleteLater()
         if request_id != self._request_id:
             return
         self._clear_results(tr('搜索未能完成：') + error)
@@ -185,7 +190,6 @@ class SearchDialog(QDialog):
                 item.setData(Qt.ItemDataRole.AccessibleTextRole,
                     tr('{0}，{1}，{2}。{3} {4}').format(title, hit["timestamp"], matched, hit.get("en") or "", hit.get("zh") or ""))
                 item.setToolTip(tr('{0} · {1}\n原文：{2}\n译文：{3}').format(title, hit["timestamp"], hit.get("en") or "（缺失）", hit.get("zh") or "（缺失）"))
-                item.setSizeHint(QSize(0, 76))
                 self.results.addItem(item)
             if response.hits:
                 self.results.setCurrentRow(0)
@@ -201,7 +205,7 @@ class SearchDialog(QDialog):
         self.activate_item(self.results.currentItem())
 
     def activate_item(self, item):
-        if item is None or self._opening:
+        if item is None or self._opening or not self.isVisible():
             return
         data = item.data(Qt.ItemDataRole.UserRole)
         if not data:

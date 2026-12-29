@@ -1,7 +1,13 @@
 """Re-join captions that an earlier cut split in the middle of a sentence."""
-from text_rules import complete_text, rule_language, sentence_boundary, terminal
+from text_rules import complete_text, join_text, rule_language, sentence_boundary, terminal
+import re
 
 MAX_WORDS = 45
+_WORD_UNIT = re.compile(r'[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]|[^\s\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]+')
+
+
+def _unit_count(text):
+    return len(_WORD_UNIT.findall(text))
 
 
 def can_merge(left, right, language='auto'):
@@ -10,12 +16,12 @@ def can_merge(left, right, language='auto'):
     right = right.strip()
     if not left or not right:
         return False
-    if len((left + ' ' + right).split()) > MAX_WORDS:
+    if _unit_count(join_text(left, right)) > MAX_WORDS:
         return False
-    guards = rule_language(left + ' ' + right, language)
+    guards = rule_language(join_text(left, right), language)
     if not complete_text(left, guards):
         return True
-    if not terminal(left.split()[-1], language=language):
+    if not terminal(left.split()[-1], right.split()[0], language=guards):
         return True
     if not sentence_boundary(left, right, guards):
         return True
@@ -36,7 +42,7 @@ def merge_groups(rows, language='auto'):
         if groups and can_merge(groups[-1]['text'], text, language):
             group = groups[-1]
             group['rows'].append(row)
-            group['text'] = (group['text'] + ' ' + text).strip()
+            group['text'] = join_text(group['text'], text).strip()
         else:
             groups.append({'rows': [row], 'text': text})
     result = []

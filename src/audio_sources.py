@@ -64,9 +64,10 @@ def capture_source(source,callback):
             info=next((d for d in devices if d['index']==default),None)
             if info is None:raise RuntimeError(tr('未发现默认麦克风，请在设置 → 收音设置中选择设备。'))
         extra=sd.WasapiSettings(auto_convert=True) if 'WASAPI' in info['host'] else None
+        if info['rate']<=0:raise RuntimeError(tr('选定麦克风采样率无效，请在设置 → 收音设置中重新选择。'))
         def receive(data,frames,timing,status):callback(data.copy(),str(status) if status else '')
         with sd.InputStream(device=info['index'],samplerate=info['rate'],channels=1,dtype='float32',
-                blocksize=int(info['rate']*.032),latency='high',callback=receive,extra_settings=extra) as stream:
+                blocksize=max(1,int(info['rate']*.032)),latency='high',callback=receive,extra_settings=extra) as stream:
             yield InputHandle(stream,info['rate'],1,info['name'])
         return
     import pyaudiowpatch as pa
@@ -79,9 +80,23 @@ def capture_source(source,callback):
             except (OSError,LookupError) as error:raise RuntimeError(tr('未找到可采集的默认播放设备，请在收音设置中刷新设备。')) from error
         rate=int(info['defaultSampleRate']);channels=int(info['maxInputChannels'])
         if channels<1:raise RuntimeError(tr('播放设备未提供回环输入通道'))
+        if rate<=0:raise RuntimeError(tr('播放设备采样率无效，请在收音设置中重新选择。'))
+        flag_names=((getattr(pa,'paInputUnderflow',1),'input underflow'),
+            (getattr(pa,'paInputOverflow',2),'input overflow'),
+            (getattr(pa,'paOutputUnderflow',4),'output underflow'),
+            (getattr(pa,'paOutputOverflow',8),'output overflow'),
+            (getattr(pa,'paPrimingOutput',16),'priming output'))
+        def format_status(value):
+            if not value:return ''
+            labels=[label for mask,label in flag_names if value&mask]
+            return ', '.join(labels) if labels else str(value)
+        frame_bytes=channels*4
         def receive(data,frames,timing,status):
-            callback(np.frombuffer(data,dtype=np.float32).reshape(-1,channels),str(status) if status else '')
+            if data and len(data)%frame_bytes==0:
+                callback(np.frombuffer(data,dtype=np.float32).reshape(-1,channels).copy(),format_status(status))
+            elif status:
+                callback(np.empty((0,channels),dtype=np.float32),format_status(status))
             return (None,pa.paContinue)
         with manager.open(format=pa.paFloat32,channels=channels,rate=rate,input=True,
-                input_device_index=int(info['index']),frames_per_buffer=int(rate*.032),stream_callback=receive) as stream:
+                input_device_index=int(info['index']),frames_per_buffer=max(1,int(rate*.032)),stream_callback=receive) as stream:
             yield InputHandle(stream,rate,channels,info['name'],True)

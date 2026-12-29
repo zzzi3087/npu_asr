@@ -4,16 +4,25 @@ import hashlib,json,os,shutil,time,threading
 from pathlib import Path
 import requests
 from filelock import FileLock,Timeout
-from app_paths import APP_DIR,RESOURCE_DIR,DATA,MODEL_ROOT
+from app_paths import APP_DIR,RESOURCE_DIR,DATA,MODEL_ROOT,VERSION
 
 _resolved={}
+_catalog_cache=(None,None,None)
 
 
 class DownloadCancelled(RuntimeError):pass
 
 
 def catalog():
-    return json.loads((RESOURCE_DIR/'model-catalog.json').read_text('utf-8'))['models']
+    global _catalog_cache
+    path=RESOURCE_DIR/'model-catalog.json'
+    try:mtime=path.stat().st_mtime_ns
+    except OSError:mtime=None
+    if _catalog_cache[0]==path and _catalog_cache[1]==mtime and _catalog_cache[2] is not None:
+        return _catalog_cache[2]
+    data=json.loads(path.read_text('utf-8'))['models']
+    _catalog_cache=(path,mtime,data)
+    return data
 
 
 def check_cancel(cancel):
@@ -29,8 +38,17 @@ def digest(path,cancel=None):
 
 def atomic_json(path,value):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
-    partial=path.with_name(path.name+'.tmp')
-    partial.write_text(json.dumps(value,ensure_ascii=False,indent=2),'utf-8');partial.replace(path)
+    partial=path.with_name(f'{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+    try:
+        with partial.open('w',encoding='utf-8') as stream:
+            stream.write(json.dumps(value,ensure_ascii=False,indent=2))
+            stream.flush()
+            os.fsync(stream.fileno())
+        partial.replace(path)
+    except BaseException:
+        try:partial.unlink(missing_ok=True)
+        except OSError:pass
+        raise
 
 
 def _valid_size(path,item):
@@ -58,20 +76,27 @@ def needs_download(model_id):
 
 def _download(item,target,client,cancel,progress):
     partial=target.with_name(target.name+'.part')
-    offset=partial.stat().st_size if partial.exists() else 0
-    if offset>item['size']:offset=0
-    if offset==item['size']:
-        if digest(partial,cancel)==item['sha256']:partial.replace(target);progress(item['size']);return
-        partial.replace(partial.with_name(partial.name+'.invalid-'+str(time.time_ns())));offset=0
     for attempt in range(3):
         check_cancel(cancel)
-        offset=partial.stat().st_size if partial.exists() and partial.stat().st_size<=item['size'] else 0
+        offset=partial.stat().st_size if partial.exists() else 0
+        if offset>item['size']:
+            partial.replace(partial.with_name(partial.name+'.invalid-'+str(time.time_ns())));offset=0
         try:
-            headers={'Range':f'bytes={offset}-'} if offset else {}
+            if offset==item['size']:
+                if digest(partial,cancel)==item['sha256']:
+                    partial.replace(target);progress(item['size']);return
+                partial.replace(partial.with_name(partial.name+'.invalid-'+str(time.time_ns())));offset=0
+            headers={'Accept-Encoding':'identity'}
+            if offset:headers['Range']=f'bytes={offset}-'
             with client.get(item['url'],headers=headers,stream=True,timeout=(12,20)) as response:
+                if offset and response.status_code==416:
+                    partial.replace(partial.with_name(partial.name+'.invalid-'+str(time.time_ns())))
+                    raise requests.ConnectionError(tr('续传位置失效，将重新下载'))
                 response.raise_for_status()
                 if offset and response.status_code==206:
-                    if not response.headers.get('Content-Range','').startswith(f'bytes {offset}-'):raise RuntimeError(tr('服务器返回了不匹配的续传位置'))
+                    if not response.headers.get('Content-Range','').startswith(f'bytes {offset}-'):
+                        partial.replace(partial.with_name(partial.name+'.invalid-'+str(time.time_ns())))
+                        raise requests.ConnectionError(tr('服务器返回了不匹配的续传位置'))
                     mode='ab'
                 else:offset=0;mode='wb'
                 total=offset;progress(total)
@@ -80,7 +105,8 @@ def _download(item,target,client,cancel,progress):
                         check_cancel(cancel)
                         if not block:continue
                         stream.write(block);total+=len(block)
-                        if total>item['size']:raise RuntimeError(tr('下载文件超过预期大小'))
+                        if total>item['size']:
+                            raise requests.ConnectionError(tr('下载文件超过预期大小'))
                         progress(total)
             if partial.stat().st_size!=item['size']:raise requests.ConnectionError(tr('下载不完整'))
             if digest(partial,cancel)!=item['sha256']:
@@ -93,11 +119,11 @@ def _download(item,target,client,cancel,progress):
             if cancel and cancel.wait(attempt+1):check_cancel(cancel)
 
 
-def ensure_model(model_id,cancel=None,report=None,only=None):
+def ensure_model(model_id,cancel=None,report=None,only=None,_folder=None):
     spec=catalog()[model_id]
     items=[item for item in spec['files'] if only is None or item['name'] in only]
     # A complete existing installation is reused; writes go to per-user storage.
-    folder=model_dir(model_id)
+    folder=Path(_folder) if _folder is not None else model_dir(model_id)
     if only is not None and not folder.exists():folder=MODEL_ROOT/spec['directory']
     folder.mkdir(parents=True,exist_ok=True)
     receipt_name=hashlib.sha256(str(folder.resolve()).encode()).hexdigest()[:16]+'-'+model_id+'.json'
@@ -111,8 +137,10 @@ def ensure_model(model_id,cancel=None,report=None,only=None):
         if report and (force or now-last_report>=.3):
             report({'model':spec['name'],'file':item['name'],'completed':completed+current,'total':all_bytes,'stage':stage})
             last_report=now
+    receipt_lock=FileLock(str(MODEL_ROOT/'.locks'/('receipt-'+receipt_name+'.lock')))
+    Path(receipt_lock.lock_file).parent.mkdir(parents=True,exist_ok=True)
     with requests.Session() as client:
-        client.headers['User-Agent']='LiveCaptions/0.1.0 model-downloader'
+        client.headers['User-Agent']=f'LiveCaptions/{VERSION} model-downloader'
         for item in items:
             check_cancel(cancel)
             name=item['name']
@@ -134,8 +162,9 @@ def ensure_model(model_id,cancel=None,report=None,only=None):
                 if not valid:
                     # Avoid modifying a read-only/legacy bundle if validation fails.
                     if folder.resolve()!=(MODEL_ROOT/spec['directory']).resolve():
-                        _resolved[model_id]=MODEL_ROOT/spec['directory']
-                        return ensure_model(model_id,cancel,report,only)
+                        if only is None:
+                            _resolved[model_id]=MODEL_ROOT/spec['directory']
+                        return ensure_model(model_id,cancel,report,only,_folder=MODEL_ROOT/spec['directory'])
                     worked=True
                     remaining=item['size']-(target.with_name(name+'.part').stat().st_size if target.with_name(name+'.part').exists() else 0)
                     if shutil.disk_usage(folder).free<max(0,remaining)+32*1024*1024:raise RuntimeError(tr('磁盘空间不足，无法下载模型'))
@@ -147,6 +176,9 @@ def ensure_model(model_id,cancel=None,report=None,only=None):
                             source=model_dir(other_id)/candidate['name']
                             if _valid_size(source,item) and digest(source,cancel)==item['sha256']:
                                 staged=target.with_name(name+'.part')
+                                if staged.exists():
+                                    try:staged.unlink()
+                                    except OSError:pass
                                 try:staged.hardlink_to(source)
                                 except OSError:shutil.copyfile(source,staged)
                                 staged.replace(target);reused=True;break
@@ -155,7 +187,14 @@ def ensure_model(model_id,cancel=None,report=None,only=None):
                         emit(item,0,'download',True)
                         _download(item,target,client,cancel,lambda current:emit(item,current))
                 record=[item['sha256'],item['size'],target.stat().st_mtime_ns]
-                if receipt.get(name)!=record:receipt[name]=record;atomic_json(receipt_path,receipt)
+                if receipt.get(name)!=record:
+                    with receipt_lock:
+                        try:latest_receipt=json.loads(receipt_path.read_text('utf-8'))
+                        except (OSError,ValueError):latest_receipt={}
+                        if not isinstance(latest_receipt,dict):latest_receipt={}
+                        latest_receipt[name]=record
+                        atomic_json(receipt_path,latest_receipt)
+                        receipt=latest_receipt
                 if worked:emit(item,item['size'],'verified',True)
                 completed+=item['size']
             finally:lock.release()

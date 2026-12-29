@@ -80,8 +80,20 @@ def load_settings(directory=DATA):
     saved={}
     path = Path(directory) / 'settings.json'
     if path.exists():
-        saved = json.loads(path.read_text('utf-8'))
+        try:
+            loaded = json.loads(path.read_text('utf-8'))
+            if isinstance(loaded, dict):
+                saved = loaded
+        except (ValueError, OSError, TypeError):
+            saved = {}
         defaults.update({k: v for k, v in saved.items() if k in defaults})
+    profiles = defaults.get('profiles')
+    if not isinstance(profiles, list) or not [p for p in profiles if isinstance(p, dict) and p.get('id')]:
+        defaults['profiles'] = default_settings()['profiles']
+    else:
+        defaults['profiles'] = [p for p in profiles if isinstance(p, dict) and p.get('id')]
+    if defaults.get('selected_profile') not in {p['id'] for p in defaults['profiles']}:
+        defaults['selected_profile'] = defaults['profiles'][0]['id']
     defaults['colors']=normalize_colors(migrate_colors(defaults.get('colors')))
     defaults['theme']=normalize_theme(defaults.get('theme'))
     defaults['typography']=normalize_typography(defaults.get('typography'))
@@ -139,8 +151,18 @@ def save_settings(settings, directory=DATA):
         if profile.get('reasoning') not in ('auto','off','low','medium','high','max'):
             profile['reasoning']='auto'
     temp = directory / 'settings.json.tmp'
-    temp.write_text(json.dumps(clean, ensure_ascii=False, indent=2), 'utf-8')
-    temp.replace(directory / 'settings.json')
+    try:
+        with temp.open('w', encoding='utf-8') as handle:
+            handle.write(json.dumps(clean, ensure_ascii=False, indent=2))
+            handle.flush()
+            os.fsync(handle.fileno())
+        temp.replace(directory / 'settings.json')
+    except BaseException:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 class History:
@@ -151,6 +173,7 @@ class History:
         self.db = sqlite3.connect(path, timeout=5)
         self.db.row_factory = sqlite3.Row
         self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.execute('PRAGMA synchronous=NORMAL')
         self.db.execute('PRAGMA foreign_keys=ON')
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS sessions (
@@ -170,6 +193,7 @@ class History:
             CREATE TABLE IF NOT EXISTS segment_backups (
                 id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
                 created_at TEXT NOT NULL, payload TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS segment_backups_session ON segment_backups(session_id, created_at DESC);
             CREATE TABLE IF NOT EXISTS file_sessions (
                 session_id TEXT PRIMARY KEY REFERENCES sessions(id), created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS batch_runs (
@@ -235,14 +259,18 @@ class History:
 
     def add(self, sid, en, start_ms, end_ms, status='queued', uncertain=False,metadata=None):
         ident = uuid.uuid4().hex
+        start = max(0, int(start_ms))
+        end = max(start + 200, int(end_ms))
+        meta = metadata or {}
         with self.db:
             seq = self.db.execute('SELECT COALESCE(MAX(seq),0)+1 FROM segments WHERE session_id=?', (sid,)).fetchone()[0]
-            self.db.execute('INSERT INTO segments (id,session_id,seq,created_at,start_ms,end_ms,en,zh,status,error,uncertain) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-                (ident,sid,seq,utc_now(),max(0,int(start_ms)),max(int(start_ms)+200,int(end_ms)),en,'',status,'',int(uncertain)))
-            if metadata:
-                self.db.execute('UPDATE segments SET asr_model=?,source_language=?,target_language=?,timing=? WHERE id=?',
-                    (metadata.get('asr_model','parakeet'),metadata.get('source_language','English'),metadata.get('target_language','简体中文'),
-                     'approximate' if metadata.get('approximate_timestamps') else 'word',ident))
+            self.db.execute('''INSERT INTO segments
+                (id,session_id,seq,created_at,start_ms,end_ms,en,zh,status,error,uncertain,asr_model,source_language,target_language,timing)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                (ident,sid,seq,utc_now(),start,end,en,'',status,'',int(uncertain),
+                 meta.get('asr_model','parakeet'),meta.get('source_language','English'),
+                 meta.get('target_language','简体中文'),
+                 'approximate' if meta.get('approximate_timestamps') else 'word'))
         return ident
 
     def update(self, ident, status, zh='', error=''):
@@ -268,7 +296,7 @@ class History:
         return backup
 
     def latest_backup(self,sid):
-        row=self.db.execute('SELECT * FROM segment_backups WHERE session_id=? ORDER BY created_at DESC LIMIT 1',(sid,)).fetchone()
+        row=self.db.execute('SELECT * FROM segment_backups WHERE session_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1',(sid,)).fetchone()
         return dict(row) if row else None
 
     def restore_backup(self,sid,backup_id):
@@ -296,11 +324,13 @@ class History:
         return dict(row) if row else None
 
     def rows(self, sid, limit=None):
+        if limit is not None and int(limit) <= 0:
+            return []
         sql = 'SELECT * FROM segments WHERE session_id=? ORDER BY seq'
         args = [sid]
-        if limit:
+        if limit is not None:
             sql = 'SELECT * FROM (SELECT * FROM segments WHERE session_id=? ORDER BY seq DESC LIMIT ?) ORDER BY seq'
-            args.append(limit)
+            args.append(int(limit))
         return [dict(row) for row in self.db.execute(sql,args)]
 
     def rows_around(self, sid, seq, before=60, after=60):
@@ -495,23 +525,33 @@ class History:
                 return {'ok':False,'reason':'revision-changed'}
             payload = json.loads(batch['items'])
             items = payload.get('target',[]) if isinstance(payload,dict) else payload
+            item_ids = [item['id'] for item in items]
+            row_map = {}
+            for offset in range(0, len(item_ids), 800):
+                chunk = item_ids[offset:offset+800]
+                marks = ','.join('?'*len(chunk))
+                for row in self.db.execute(f'SELECT id,en,session_id FROM segments WHERE id IN ({marks})', chunk):
+                    row_map[row['id']] = row
             sources = []
             for item in items:
-                row = self.db.execute('SELECT en,session_id FROM segments WHERE id=?', (item['id'],)).fetchone()
+                row = row_map.get(item['id'])
                 if not row or row['session_id'] != sid or text_fingerprint(row['en']) != item.get('hash'):
                     return {'ok':False,'reason':'source-changed'}
                 sources.append(row['en'])
             if batch['source_hash'] != batch_fingerprint(sources):
                 return {'ok':False,'reason':'source-changed'}
-            if set(translations) != {item['id'] for item in items}:
+            if set(translations) != set(item_ids):
                 return {'ok':False,'reason':'coverage'}
-            now = utc_now()
+            cleaned = {}
             for item in items:
                 text = str(translations[item['id']]).strip()
                 if not text:return {'ok':False,'reason':'empty'}
+                cleaned[item['id']] = text
+            now = utc_now()
+            for item in items:
                 self.db.execute('''UPDATE segments SET zh=?,status='done',error='',provider=?,model=?,target_language=?
                     WHERE id=? AND session_id=?''',
-                    (text, run['provider'], run['model'], run['target_language'], item['id'], sid))
+                    (cleaned[item['id']], run['provider'], run['model'], run['target_language'], item['id'], sid))
             self.db.execute("UPDATE translation_batches SET status='done',claim='',error='',flags=?,updated_at=? WHERE session_id=? AND batch_id=?",
                 (json.dumps(flags or [], ensure_ascii=False), now, sid, batch_id))
         finished = self._finish_run_if_terminal(sid, run_id)
@@ -527,8 +567,6 @@ class History:
                 return {'ok':False,'reason':'stale'}
             if batch['status'] == 'done' or batch['claim'] != claim:
                 return {'ok':False,'reason':'stale-claim'}
-            if run['status'] == 'cancelled':
-                return {'ok':False,'reason':'cancelled'}
             now = utc_now()
             payload = json.loads(batch['items'])
             items = payload.get('target',[]) if isinstance(payload,dict) else payload
@@ -584,7 +622,7 @@ class History:
     def disable_file_translation(self, sid):
         """Keep the plan resumable but show untranslated rows as disabled."""
         with self.db:
-            self.db.execute("UPDATE batch_runs SET status='interrupted',updated_at=? WHERE session_id=? AND status!='completed'",
+            self.db.execute("UPDATE batch_runs SET status='interrupted',updated_at=? WHERE session_id=? AND status IN ('translating','preparing')",
                 (utc_now(), sid))
             self.db.execute("UPDATE translation_batches SET status='pending',claim='',updated_at=? WHERE session_id=? AND status='translating'",
                 (utc_now(), sid))
@@ -607,12 +645,13 @@ class History:
             if not run or run['run_id'] != expected_run_id or run['status'] not in ('completed','failed'): return False
             if not row or row['session_id'] != sid or row['en'] != expected_source or row['zh'] != expected_translation: return False
             self.db.execute("UPDATE segments SET zh=?,status='done',error='' WHERE id=? AND session_id=?", (text, ident, sid))
-            self.replace_review_flags(sid, ident, flags)
+            self._replace_review_flags(sid, ident, flags)
         return True
 
     def review_cues(self, sid):
         """Current suspect cues, grouped by cue and ordered by source timestamp."""
-        grouped = {}
+        pending_flags = []
+        ids = []
         for batch in self.db.execute("SELECT flags FROM translation_batches WHERE session_id=? AND status='done'", (sid,)):
             try: flags = json.loads(batch['flags'])
             except (ValueError, TypeError): continue
@@ -620,30 +659,54 @@ class History:
             for flag in flags:
                 if not isinstance(flag, dict): continue
                 ident = flag.get('id')
-                row = self.segment(ident)
-                if not row or row['session_id'] != sid: continue
-                if ident not in grouped: grouped[ident] = dict(row, flags=[])
-                grouped[ident]['flags'].append(flag)
+                if ident:
+                    pending_flags.append((ident, flag))
+                    ids.append(ident)
+        if not pending_flags:
+            return []
+        row_map = {row['id']: row for row in self.rows_by_ids(sid, ids)}
+        grouped = {}
+        for ident, flag in pending_flags:
+            row = row_map.get(ident)
+            if not row: continue
+            if ident not in grouped: grouped[ident] = dict(row, flags=[])
+            grouped[ident]['flags'].append(flag)
         return sorted(grouped.values(), key=lambda row: (row['start_ms'], row['seq']))
+
+    def _replace_review_flags(self, sid, ident, flags):
+        batches = self.db.execute('SELECT batch_id,items,flags FROM translation_batches WHERE session_id=?', (sid,)).fetchall()
+        destination = None
+        owner = None
+        for batch in batches:
+            try: old = json.loads(batch['flags'])
+            except (ValueError, TypeError): old = []
+            if not isinstance(old, list): old = []
+            retained = [flag for flag in old if not isinstance(flag, dict) or flag.get('id') != ident]
+            if len(retained) != len(old):
+                destination = batch['batch_id']
+                self.db.execute('UPDATE translation_batches SET flags=? WHERE session_id=? AND batch_id=?',
+                    (json.dumps(retained, ensure_ascii=False), sid, batch['batch_id']))
+            if owner is None:
+                try:
+                    payload = json.loads(batch['items'])
+                    targets = payload.get('target', []) if isinstance(payload, dict) else payload
+                    if any(isinstance(item, dict) and item.get('id') == ident for item in targets):
+                        owner = batch['batch_id']
+                except (ValueError, TypeError):
+                    pass
+        target_batch = destination or owner
+        if flags and target_batch:
+            row = self.db.execute('SELECT flags FROM translation_batches WHERE session_id=? AND batch_id=?', (sid, target_batch)).fetchone()
+            try: current = json.loads(row['flags'])
+            except (ValueError, TypeError): current = []
+            if not isinstance(current, list): current = []
+            self.db.execute('UPDATE translation_batches SET flags=? WHERE session_id=? AND batch_id=?',
+                (json.dumps(current + flags, ensure_ascii=False), sid, target_batch))
 
     def replace_review_flags(self, sid, ident, flags):
         """Replace only one cue's flags without disturbing neighbouring reviews."""
         with self.db:
-            batches = self.db.execute('SELECT batch_id,flags FROM translation_batches WHERE session_id=?', (sid,)).fetchall()
-            destination = None
-            for batch in batches:
-                try: old = json.loads(batch['flags'])
-                except (ValueError, TypeError): old = []
-                if not isinstance(old, list): old = []
-                retained = [flag for flag in old if not isinstance(flag, dict) or flag.get('id') != ident]
-                if len(retained) != len(old):
-                    destination = batch['batch_id']
-                    self.db.execute('UPDATE translation_batches SET flags=? WHERE session_id=? AND batch_id=?',
-                        (json.dumps(retained, ensure_ascii=False), sid, batch['batch_id']))
-            if flags and destination:
-                row = self.db.execute('SELECT flags FROM translation_batches WHERE session_id=? AND batch_id=?', (sid, destination)).fetchone()
-                self.db.execute('UPDATE translation_batches SET flags=? WHERE session_id=? AND batch_id=?',
-                    (json.dumps(json.loads(row['flags']) + flags, ensure_ascii=False), sid, destination))
+            self._replace_review_flags(sid, ident, flags)
 
     def batch_flag_count(self, sid, run_id=None):
         sql = "SELECT flags FROM translation_batches WHERE session_id=? AND status='done'"

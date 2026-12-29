@@ -70,12 +70,13 @@ class Window(QMainWindow):
         self.history=History(recover=True)
         self.current_session=self.view_session=None
         self.capturing=self.closing=self.ready=False
-        self._exit_requested=self._closed=self._in_tray=self._tray_dialog_hidden=False
+        self._exit_requested=self._closed=self._in_tray=self._tray_dialog_hidden=self._was_maximized=False
+        self._tray_hidden_dialogs=[]
         self.tray=None
         self.file_queue=FileQueue(self)
         self.file_dialog=None;self._tray_file_hidden=False
         self.export_dialog=None;self.search_dialog=None
-        self._jump=None
+        self._jump=None;self._window_at_tail=True
         self.file_queue.dispatch.connect(self.begin_file)
         self.file_queue.changed.connect(self.on_file_queue_changed)
         self.file_queue.error.connect(self.notify)
@@ -96,10 +97,16 @@ class Window(QMainWindow):
         self._sessions_refresh_timer.setInterval(300)
         self._sessions_refresh_timer.timeout.connect(self.refresh_sessions)
         self.render_pending=False
+        self._render_timer=QTimer(self)
+        self._render_timer.setSingleShot(True)
+        self._render_timer.setInterval(100)
+        self._render_timer.timeout.connect(self.render_now)
         self.workbench_dirty=False
         self.last_settings_page=1
-        self._caption_key=self._partial_key=self._empty_key=None
+        self._partial_key=self._empty_key=None
+        self._notice_style=self._warning_style=self._partial_style=None
         self._caption_session=None
+        self._listening_hint=False
         self.dialog=None
         self.desktop=DesktopCaptions(self.settings.get('desktop_captions'))
         self.desktop.position_changed.connect(self.desktop_position_changed)
@@ -133,7 +140,8 @@ class Window(QMainWindow):
         QTimer.singleShot(1500,self.resume_file_batch_translations)
 
     def profile(self):
-        return next(p for p in self.settings['profiles'] if p['id']==self.settings['selected_profile'])
+        profiles=self.settings.get('profiles') or []
+        return next((p for p in profiles if p.get('id')==self.settings.get('selected_profile')),profiles[0])
 
     def build_ui(self):
         root=QWidget()
@@ -423,11 +431,12 @@ class Window(QMainWindow):
         self.desktop.configure(self.settings.get('desktop_captions'))
         self.sync_desktop_controls()
         self.apply_colors(effective_colors(self.settings.get('colors'),self.settings.get('theme'),self.system_theme.dark))
-        visible=self.isVisible()
-        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint,self.settings['topmost'])
+        topmost=bool(self.settings['topmost'])
+        if bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)!=topmost:
+            visible=self.isVisible()
+            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint,topmost)
+            if visible:self.show()
         self.setWindowOpacity(self.settings['opacity']/100)
-        if visible:self.show()
-        self.render()
 
     def sync_caption_visibility(self):
         for control,visible in zip((self.hide_source,self.hide_translation),caption_visibility(self.settings)):
@@ -469,20 +478,32 @@ class Window(QMainWindow):
 
     def hide_to_tray(self):
         if self.closing or not self.tray or not self.tray.available:return False
+        self._was_maximized=self.isMaximized()
         if self.dialog and self.dialog.isVisible():
             self._tray_dialog_hidden=True;self.dialog.hide()
         if self.file_dialog and self.file_dialog.isVisible():
             self._tray_file_hidden=True;self.file_dialog.hide()
+        self._tray_hidden_dialogs=[]
+        for auxiliary in [self.export_dialog,self.search_dialog,*self.review_dialogs.values()]:
+            if auxiliary is not None and auxiliary.isVisible():
+                self._tray_hidden_dialogs.append(auxiliary);auxiliary.hide()
         self._in_tray=True;self.hide();self.sync_tray()
         return True
 
     def restore_from_tray(self):
         if self.closing:return
-        self._in_tray=False;self.showNormal();self.raise_();self.activateWindow()
+        self._in_tray=False
+        if self._was_maximized:self.showMaximized()
+        else:self.showNormal()
+        self.raise_();self.activateWindow()
         if self._tray_dialog_hidden and self.dialog:
             self._tray_dialog_hidden=False;self.dialog.show()
         if self._tray_file_hidden and self.file_dialog:
             self._tray_file_hidden=False;self.file_dialog.show()
+        for auxiliary in self._tray_hidden_dialogs:
+            try:auxiliary.show()
+            except RuntimeError:pass
+        self._tray_hidden_dialogs=[]
         if self.dialog and self.dialog.isVisible():
             self.dialog.raise_();self.dialog.activateWindow()
         elif self.workbench_dirty:self.render_now(force=True)
@@ -582,9 +603,13 @@ class Window(QMainWindow):
             except ValueError:options=dict(self.desktop.options)
             self.dialog.desktop_editor.set_values(dict(options,**changes),emit=True)
             return
-        options=normalize_desktop_captions(dict(self.settings['desktop_captions'],**changes))
+        old=dict(self.settings['desktop_captions'])
+        options=normalize_desktop_captions(dict(old,**changes))
         self.settings['desktop_captions']=options
-        save_settings(self.settings)
+        try:save_settings(self.settings)
+        except OSError:
+            self.settings['desktop_captions']=old;self.sync_desktop_controls()
+            self.notify(tr('桌面字幕设置未能保存，请检查本机存储空间'));return
         self.desktop.configure(options)
         self.sync_desktop_controls()
         self.refresh_desktop()
@@ -593,8 +618,12 @@ class Window(QMainWindow):
         if self.dialog:
             self.dialog.desktop_editor.set_position(position)
         else:
+            old=dict(self.settings['desktop_captions'])
             self.settings['desktop_captions'].update(position)
-            save_settings(self.settings)
+            try:save_settings(self.settings)
+            except OSError:
+                self.settings['desktop_captions']=old
+                self.notify(tr('桌面字幕位置未能保存，请检查本机存储空间'))
 
     def preview_desktop(self,options):
         self.desktop.configure(options,preview=True)
@@ -636,13 +665,20 @@ class Window(QMainWindow):
         apply_theme(QApplication.instance(),self.colors,t)
         font=make_font(t,'ui',t['ui_size'])
         if self.browser.document().defaultFont()!=font:self.browser.document().setDefaultFont(font)
-        self.main_layout.setContentsMargins(t['content_margin'],min(12,t['content_margin']),t['content_margin'],6)
+        if getattr(self,'_header_compact',False):
+            self.main_layout.setContentsMargins(16,6,16,6)
+        else:
+            self.main_layout.setContentsMargins(t['content_margin'],min(12,t['content_margin']),t['content_margin'],6)
         self.main_layout.setSpacing(t['layout_gap'])
         self.sidebar_layout.setSpacing(max(4,t['layout_gap']-3))
         self.actions_layout.setSpacing(max(4,min(8,t['layout_gap']//2)))
         self.preview_layout.setSpacing(4)
-        self.notice.setStyleSheet(f'color:{self.colors["success"]};padding:0;')
-        self.translation_warning.setStyleSheet(f'color:{self.colors["warning"]};padding:0;')
+        notice_style=f'color:{self.colors["success"]};padding:0;'
+        if notice_style!=self._notice_style:
+            self._notice_style=notice_style;self.notice.setStyleSheet(notice_style)
+        warning_style=f'color:{self.colors["warning"]};padding:0;'
+        if warning_style!=self._warning_style:
+            self._warning_style=warning_style;self.translation_warning.setStyleSheet(warning_style)
         self.render_now(force=force)
 
     def preview_typography(self,appearance):
@@ -650,9 +686,13 @@ class Window(QMainWindow):
         self.apply_colors(self.colors)
 
     def change_size(self,amount):
+        old={field:self.settings[field] for field in ('english_size','chinese_size')}
         for field in ('english_size','chinese_size'):
             self.settings[field]=max(12,min(72,self.settings[field]+amount))
-        save_settings(self.settings)
+        try:save_settings(self.settings)
+        except OSError:
+            self.settings.update(old)
+            self.notify(tr('字幕字号未能保存，请检查本机存储空间'));return
         self.apply_display()
 
     def refresh_provider(self):
@@ -694,6 +734,7 @@ class Window(QMainWindow):
         for sid,ident,*_ in self.translator.cancel_queued():
             if sid.startswith('test:'):continue
             self.active_jobs.discard(ident)
+            if str(ident).startswith('draft:'):continue
             self.history.update(ident,'queued' if self.settings['translate'] else 'disabled')
             affected.add(sid)
         self.stale_translation_jobs.update(self.active_jobs)
@@ -745,9 +786,9 @@ class Window(QMainWindow):
             self.render()
             return
         self.current_session=self.view_session=None
-        self.last_partial=''
+        self.last_partial='';self._listening_hint=False
         self.sessions.clearSelection()
-        self.partial.setText(tr('准备就绪。点击开始收音。') if self.ready else tr('正在加载 NPU…'))
+        self.update_partial()
         self.render()
 
     def refresh_sessions(self):
@@ -785,8 +826,25 @@ class Window(QMainWindow):
 
     def on_caption_follow_changed(self,follow):
         if self.closing:return
-        if follow:
+        if follow and self._window_at_tail:
             if self.row_limit!=100:self.row_limit=100
+            self.render()
+        elif follow and not self._window_at_tail and self.view_session:
+            visible=self.browser.visible_rows()
+            seqs=[row.get('seq') for row in visible if row.get('seq') is not None]
+            if seqs:
+                later=[dict(r) for r in self.history.db.execute(
+                    'SELECT * FROM segments WHERE session_id=? AND seq>? ORDER BY seq LIMIT 100',
+                    (self.view_session,max(seqs)))]
+                if later:
+                    merged=visible+later
+                    max_seq=self.history.db.execute(
+                        'SELECT COALESCE(MAX(seq),0) FROM segments WHERE session_id=?',
+                        (self.view_session,)).fetchone()[0]
+                    self._window_at_tail=max(r['seq'] for r in later)>=max_seq
+                    self.browser.set_captions(merged,self.colors,dict(self.settings,**self.appearance),reset=False,rebase=True)
+                    return
+            self._window_at_tail=True
             self.render()
 
     def sync_history_selection(self):
@@ -804,6 +862,9 @@ class Window(QMainWindow):
         entry=self.history_rows.get(sid)
         if entry:
             self.sessions.setCurrentItem(entry[0]);self.select_session(entry[0])
+        elif sid and self.history.session(sid):
+            self._jump=None;self.view_session=sid;self.row_limit=100;self._window_at_tail=True
+            self.retry_button.setEnabled(True);self.render_now()
 
     def load_more_sessions(self):
         self.session_limit+=100
@@ -815,25 +876,35 @@ class Window(QMainWindow):
         self._command_buffers={}
         self.command_server=QLocalServer(self)
         self.command_server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+        QLocalServer.removeServer(SOCKET_NAME)
         self.command_server.newConnection.connect(self.on_command_connection)
         self.command_server.listen(SOCKET_NAME)
 
     def on_command_connection(self):
-        socket=self.command_server.nextPendingConnection()
-        socket.readyRead.connect(lambda s=socket:self.on_command_ready(s))
-        socket.disconnected.connect(lambda s=socket:self._command_buffers.pop(id(s),None))
-        # The request may already be buffered before readyRead is connected.
-        self.on_command_ready(socket)
+        while self.command_server.hasPendingConnections():
+            socket=self.command_server.nextPendingConnection()
+            if socket is None:break
+            socket.readyRead.connect(lambda s=socket:self.on_command_ready(s))
+            socket.disconnected.connect(lambda s=socket:self._close_command_socket(s))
+            # The request may already be buffered before readyRead is connected.
+            self.on_command_ready(socket)
+
+    def _close_command_socket(self,socket):
+        self._command_buffers.pop(id(socket),None)
+        socket.deleteLater()
 
     def on_command_ready(self,socket):
-        data=bytes(socket.readAll()).decode('utf-8','replace')
-        if not data:return
-        buffer=self._command_buffers.get(id(socket),'')+data
-        if '\n' not in buffer:
+        raw=bytes(socket.readAll())
+        if not raw:return
+        buffer=self._command_buffers.get(id(socket),b'')+raw
+        if len(buffer)>1048576:
+            self._command_buffers.pop(id(socket),None);socket.abort();return
+        if b'\n' not in buffer:
             self._command_buffers[id(socket)]=buffer;return
         self._command_buffers.pop(id(socket),None)
         try:
-            request=json.loads(buffer.split('\n',1)[0])
+            line=buffer.split(b'\n',1)[0].decode('utf-8')
+            request=json.loads(line)
             payload={'ok':True,'result':self.execute_command(request.get('command',''),request.get('args',[]))}
         except Exception as error:
             payload={'ok':False,'error':str(error)}
@@ -881,15 +952,19 @@ class Window(QMainWindow):
             if action=='clear':self.file_queue.clear_finished();return {'cleared':True}
             raise ValueError(tr('用法：files add|cancel|pause|resume|retry|remove|clear'))
         if command=='model':
+            if not args:raise ValueError(tr('用法：model <模型ID>'))
             self.set_live_asr(args[0],self.settings.get('source_language','auto'))
             return {'asr_model':self.settings.get('asr_model'),'source_language':self.settings.get('source_language')}
         if command=='language':
+            if not args:raise ValueError(tr('用法：language <语言ID>'))
             self.set_live_asr(self.settings.get('asr_model','parakeet'),args[0])
             return {'asr_model':self.settings.get('asr_model'),'source_language':self.settings.get('source_language')}
         if command=='file-model':
+            if not args:raise ValueError(tr('用法：file-model <模型ID>'))
             self.file_queue.set_asr_options(args[0],self.file_queue.asr_options['source_language'])
             return dict(self.file_queue.asr_options)
         if command=='file-language':
+            if not args:raise ValueError(tr('用法：file-language <语言ID>'))
             self.file_queue.set_asr_options(self.file_queue.asr_options['asr_model'],args[0])
             return dict(self.file_queue.asr_options)
         if command=='translate':
@@ -905,8 +980,8 @@ class Window(QMainWindow):
             return {'target_language':self.settings.get('target_language')}
         if command=='session-open':
             if not args:raise ValueError(tr('用法：session open <会话ID>'))
-            if args[0] in self.history_rows:self.select_session_id(args[0])
-            else:self.view_session=args[0];self.row_limit=100;self.render()
+            if not self.history.session(args[0]):raise ValueError(tr('历史记录不存在'))
+            self.select_session_id(args[0])
             return {'view_session':self.view_session}
         if command=='sidebar':
             if not args or args[0] not in ('hide','show'):raise ValueError(tr('用法：sidebar hide|show'))
@@ -931,8 +1006,14 @@ class Window(QMainWindow):
 
     def restart_application(self):
         """Relaunch once the single-instance lock has been released."""
-        program=sys.executable if getattr(sys,'frozen',False) else f'"{sys.executable}" "{sys.argv[0]}"'
-        subprocess.Popen(f'timeout /t 3 /nobreak >nul && start "" {program}',shell=True)
+        if os.name=='nt':
+            program=(f'"{sys.executable}"' if getattr(sys,'frozen',False)
+                else f'"{sys.executable}" "{os.path.abspath(sys.argv[0])}"')
+            subprocess.Popen(f'ping -n 4 127.0.0.1 >nul && start "" {program}',
+                shell=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        else:
+            cmd=[sys.executable] if getattr(sys,'frozen',False) else [sys.executable,os.path.abspath(sys.argv[0])]
+            subprocess.Popen(cmd,start_new_session=True,stdin=subprocess.DEVNULL)
         self.request_quit()
 
     def set_sidebar_visible(self,visible):
@@ -953,7 +1034,9 @@ class Window(QMainWindow):
         # Model and language selection stays available in every mode.
         for widget in (self.source_summary,self.desktop_button,self.preview_frame,self.meter):
             widget.setVisible(not reading)
-        self.header.layout_mode=None;self.header.adapt()
+        if hasattr(self.header,'invalidate_thresholds'):self.header.invalidate_thresholds()
+        else:self.header.layout_mode=None
+        self.header.adapt()
 
     def session_settled(self,sid):
         """True when neither new captions nor pending translations can still arrive."""
@@ -984,7 +1067,7 @@ class Window(QMainWindow):
 
     def on_caption_scrolled(self,value):
         """Prepend older rows while a paused reader approaches the top."""
-        if self.closing or self._loading_older or self.browser.following or not self.more_rows.isVisible():return
+        if self.closing or self._loading_older or self.browser.following or self.browser._dragging or not self.more_rows.isVisible():return
         bar=self.browser.verticalScrollBar()
         if value-bar.minimum()>max(400,int(self.browser.viewport().height()*1.5)):return
         self._loading_older=True
@@ -999,11 +1082,13 @@ class Window(QMainWindow):
             if seqs:
                 older=self.history.rows_before(sid,min(seqs),300)
                 if older:
+                    combined=older+visible
+                    all_seqs=[row['seq'] for row in combined if row.get('seq') is not None]
                     self.browser.request_rebase()
-                    self.browser.set_captions(older+visible,self.colors,dict(self.settings,**self.appearance),
+                    self.browser.set_captions(combined,self.colors,dict(self.settings,**self.appearance),
                         reset=False,rebase=True)
                     self._caption_session=sid
-                    self.more_rows.setVisible(min(row.get('seq') or 0 for row in older+visible)>1)
+                    self.more_rows.setVisible(bool(all_seqs) and min(all_seqs)>1)
                     self.update_partial()
                     return
             self.more_rows.hide()
@@ -1014,10 +1099,11 @@ class Window(QMainWindow):
 
     def select_session(self,item):
         self._jump=None
+        self._window_at_tail=True
         self.view_session=item.data(Qt.ItemDataRole.UserRole)
         self.row_limit=100
         self.retry_button.setEnabled(True)
-        self.render()
+        self.render_now()
 
     def open_files(self):
         if self.closing:return
@@ -1040,9 +1126,18 @@ class Window(QMainWindow):
         if not self.worker or self.capturing or self.closing:
             self.file_queue.update(job['id'],'done',{'status':'interrupted','error':tr('NPU 工作线程当前不可用，可稍后重试')});return
         self.file_queue.set_available(False)
-        sid=self.history.create_session(tr('文件 · ')+job['name'],self.profile(),kind='file')
+        try:
+            sid=self.history.create_session(tr('文件 · ')+job['name'],self.profile(),kind='file')
+        except Exception as error:
+            self.file_queue.update(job['id'],'done',{'status':'failed','error':str(error) or tr('无法创建历史记录')})
+            self.file_queue.set_available(self.ready and not self.capturing and not self.closing)
+            return
+        previous_session=self.current_session
         job['session']=sid;self.file_queue.save()
-        self.current_session=self.view_session=sid;self.row_limit=100;self.last_partial=''
+        self.current_session=sid
+        if self.view_session is None or self.view_session==previous_session:
+            self.view_session=sid;self._window_at_tail=True
+        self.row_limit=100;self.last_partial=''
         self.start.setText(tr('取消文件转录'));self.start.setEnabled(True)
         self.new_button.setText(tr('返回文件字幕'));self.refresh_source_summary()
         self.set_state(tr('准备 NPU · ')+job['name']);self.badge.setText(tr('文件处理中'))
@@ -1125,17 +1220,20 @@ class Window(QMainWindow):
         self.render()
         self.worker.commands.put(('start',{'audio_source':dict(self.settings['audio_source']),'quiet':self.settings['quiet'],
             'interval':self.settings['interval'],'segmentation':self.settings.get('segmentation','balanced'),
+            'legacy_segmentation':self.settings.get('legacy_segmentation',False),
             'confirmation_wait':self.settings.get('confirmation_wait',3.),
             'final_delivery_enabled':self.settings.get('final_delivery_enabled',True),
-            'final_delivery_wait':self.settings.get('final_delivery_wait',4.),
+            'final_delivery_wait':self.settings.get('final_delivery_wait',6.),
             'final_delivery_words':self.settings.get('final_delivery_words',35),
             'progressive_translation':self.settings.get('progressive_translation',True),
             'progressive_translation_limit':self.settings.get('progressive_translation_limit',2),
             'progressive_translation_interval':self.settings.get('progressive_translation_interval',1.),
             'asr_model':self.settings['asr_model'],'source_language':self.settings['source_language'],
-            'feature_backend':self.settings.get('feature_backend','numpy'),'domain_bias':self.settings.get('domain_bias')}))
+            'feature_backend':self.settings.get('feature_backend','numpy'),
+            'domain_bias':json.loads(json.dumps(self.settings.get('domain_bias',{})))}))
 
     def on_event(self,kind,value):
+        if self._closed:return
         if kind=='file_event':
             self.on_file_event(value);return
         if kind=='download':
@@ -1160,8 +1258,8 @@ class Window(QMainWindow):
             self.badge.setText(tr('NPU 就绪'))
             self.set_state(tr('准备就绪'))
             self.state.setToolTip('')
-            self.partial.setText(tr('点击开始收音。'))
-            self.start.setEnabled(True)
+            self.update_partial()
+            self.start.setEnabled(not self.closing)
             if isinstance(value,dict) and value.get('load_error'):
                 self.set_state(tr('模型加载失败 · 可点击开始收音重试，或在设置中切换模型'))
                 self.state.setToolTip(value['load_error'])
@@ -1170,7 +1268,7 @@ class Window(QMainWindow):
                 self.autostart=False
                 if value.get('download_cancelled'):
                     self.set_state(tr('下载已取消 · 点击开始收音继续'));self.notify(value['load_error'])
-            if self.autostart:
+            if self.autostart and not self.closing:
                 self.autostart=False
                 self.toggle()
             self.file_queue.set_available(bool(self.worker) and not self.capturing and not self.closing)
@@ -1178,11 +1276,13 @@ class Window(QMainWindow):
             self.set_state(tr('●  正在收音'))
             self.state.setToolTip('')
             self.badge.setText(tr('NPU 识别中'))
-            self.partial.setText(tr('正在聆听…'))
+            self._listening_hint=True
+            self.update_partial()
         elif kind=='level':
             if not self._in_tray:self.meter.setValue(value)
         elif kind=='partial':
             self.last_partial=value['text']
+            if value['text']:self._listening_hint=False
             self.update_partial()
             self.refresh_desktop_partial()
         elif kind=='provisional':
@@ -1213,7 +1313,7 @@ class Window(QMainWindow):
             self.start.setText(tr('开始收音'))
             self.new_button.setText(tr('＋  新建字幕'))
             self.meter.setValue(0)
-            self.last_partial=''
+            self.last_partial='';self._listening_hint=False
             if not self.state.text().startswith((tr('错误'),tr('下载已取消'))):self.set_state(tr('已停止'))
             self.badge.setText(tr('NPU 就绪') if not self.worker or self.worker.engine_key else tr('需重新加载模型'))
             self.refresh_sessions()
@@ -1231,7 +1331,6 @@ class Window(QMainWindow):
         if self._in_tray:
             self.workbench_dirty=True;return
         t=normalize_typography(self.appearance.get('typography'))
-        self.partial.setFixedHeight(t['preview_height'])
         if (self.capturing or self.file_queue.active) and self.view_session==self.current_session:
             text=self.last_partial or tr('正在聆听…')
             if self.file_queue.active:
@@ -1242,18 +1341,29 @@ class Window(QMainWindow):
         elif self.capturing or self.file_queue.active:
             text=tr('正在查看历史。实时收音和自动保存仍在继续。')
         else:
-            text=tr('已停止收音。') if self.view_session else tr('点击开始收音。')
+            text=tr('已停止收音。') if self.view_session else (tr('准备就绪。点击开始收音。') if self.ready else tr('点击开始收音。'))
         key=(text,self.colors['preview_text'],tuple((k,v) for k,v in t.items() if k.startswith('preview_')))
         if key==self._partial_key:return
         self._partial_key=key
-        self.partial.setStyleSheet(f'color:{self.colors["preview_text"]};font-size:{t["preview_size"]}px;')
-        self.partial.setPlainText(text)
-        self.partial.document().setDocumentMargin(0)
-        cursor=QTextCursor(self.partial.document());cursor.select(QTextCursor.SelectionType.Document)
-        block=QTextBlockFormat();block.setLineHeight(t['preview_line']*100,QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
-        cursor.mergeBlockFormat(block)
-        char=QTextCharFormat();char.setFont(make_font(t,'preview',t['preview_size']));char.setForeground(QColor(self.colors['preview_text']))
-        cursor.mergeCharFormat(char)
+        if self.partial.height()!=t['preview_height']:
+            self.partial.setFixedHeight(t['preview_height'])
+        style=f'color:{self.colors["preview_text"]};font-size:{t["preview_size"]}px;'
+        if style!=self._partial_style:
+            self._partial_style=style;self.partial.setStyleSheet(style)
+        self.partial.setUpdatesEnabled(False)
+        cursor=QTextCursor(self.partial.document())
+        cursor.beginEditBlock()
+        try:
+            self.partial.document().setDocumentMargin(0)
+            cursor.select(QTextCursor.SelectionType.Document)
+            block=QTextBlockFormat();block.setLineHeight(t['preview_line']*100,QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+            char=QTextCharFormat();char.setFont(make_font(t,'preview',t['preview_size']));char.setForeground(QColor(self.colors['preview_text']))
+            cursor.setBlockFormat(block)
+            cursor.setCharFormat(char)
+            cursor.insertText(text,char)
+        finally:
+            cursor.endEditBlock()
+            self.partial.setUpdatesEnabled(True)
 
     def offer_draft(self,value):
         if not self.capturing or not self.current_session or not self.settings.get('progressive_translation',True):return
@@ -1262,7 +1372,7 @@ class Window(QMainWindow):
         if value.get('withdraw'):
             self.drafts.add(self.current_session,value)
             if old_id:self.translator.cancel_queued(segment=old_id)
-            self.refresh_desktop();self.render();return
+            self.render();return
         # Display is independent of network availability. Optional translation
         # still never queues behind full sentences and never retries.
         allowed=(value.get('translate',True) and self.settings['translate'] and self.translation_available is not False
@@ -1281,7 +1391,6 @@ class Window(QMainWindow):
             context=[r['en'] for r in self.history.rows(self.current_session,2)]
             try:self.translator.enqueue(self.current_session,row['id'],row.get('pending_text',row['en']),context,profile,key)
             except queue.Full:self.drafts.translated(row['id'],'',False)
-        self.refresh_desktop()
         self.render()
 
     def pump(self,sid):
@@ -1418,8 +1527,10 @@ class Window(QMainWindow):
         context=self.batch_contexts.get(run_id)
         if not context or context.get('claim'):return 0
         sid=context['sid'];queued=0
-        for batch in self.history.pending_batches(sid,run_id,1):
-            if self.file_batches.jobs.qsize()>=64:break
+        while self.file_batches.jobs.qsize()<64:
+            pending=self.history.pending_batches(sid,run_id,1)
+            if not pending:break
+            batch=pending[0]
             record=self.history.claim_batch(sid,run_id,batch['batch_id'])
             if not record:continue
             job=job_from_record(record,context['rows'],context['profile'],context['key'],
@@ -1429,6 +1540,7 @@ class Window(QMainWindow):
                     tr('源字幕已变化，本批次未写入译文'))
                 if failed.get('run_finished'):
                     self.batch_active_runs.pop(run_id,None);self.batch_contexts.pop(run_id,None)
+                    break
                 continue
             if not self.file_batches.enqueue(job):
                 self.history.release_batch_claim(sid,run_id,batch['batch_id'],record['claim'])
@@ -1456,7 +1568,9 @@ class Window(QMainWindow):
         current=self.history.batch_run(sid)
         if current and current['run_id'] in self.batch_active_runs:
             self._fill_batch_queues();return True
-        if current and current.get('target_language')==target:
+        revision=self.history.translation_revision(sid)
+        retranslate_all=any(row.get('zh') and row.get('target_language',target)!=target for row in rows)
+        if current and current.get('target_language')==target and not retranslate_all and current.get('source_revision')==revision:
             if current['status']=='completed' and all(str(row.get('zh','') or '').strip() for row in rows):
                 self.update_file_translation_job(sid,{'translation_status':'completed',
                     'translation_percent':100,'translation_error':'',
@@ -1490,15 +1604,15 @@ class Window(QMainWindow):
                 'translation_percent':0,'translation_done':0,'translation_total':0})
             self.set_translation_status(False,message)
             return False
-        revision=self.history.translation_revision(sid)
-        run=self.history.batch_run(sid)
-        retranslate_all=any(row.get('zh') and row.get('target_language',target)!=target for row in rows)
+        run=current
         if run:
-            if run.get('target_language')!=target:
+            if run.get('target_language')!=target or retranslate_all:
                 retranslate_all=True;run=None
             elif run['run_id'] in self.batch_active_runs:
                 self._fill_batch_queues()
                 return True
+            elif run['source_revision']!=revision:
+                run=None
             elif run['status']=='cancelled' and not retry_failed:
                 self.update_file_translation_job(sid,{'translation_status':'cancelled',
                     'translation_error':tr(run.get('error') or '翻译已取消')})
@@ -1514,8 +1628,6 @@ class Window(QMainWindow):
                 self.update_file_translation_job(sid,{'translation_status':'failed',
                     'translation_error':tr(run.get('error') or '部分批次翻译失败，可在历史记录中重试')})
                 return False
-            elif run.get('source_revision')!=revision:
-                run=None
         if run:
             run_id=run['run_id']
             if retry_failed:run_id=self.history.retry_batch_run(sid) or run_id
@@ -1580,6 +1692,7 @@ class Window(QMainWindow):
     def on_file_batch_done(self,result):
         if self._closed:return
         sid=result.get('session_id');run_id=result.get('run_id')
+        if not sid or not run_id:return
         if run_id.startswith('review:'):
             self.finish_review_cue(result);return
         run=self.history.batch_run(sid) if sid else None
@@ -1678,9 +1791,10 @@ class Window(QMainWindow):
         sid=sid or self.current_session
         run=self.history.batch_run(sid) if sid else None
         if not run:return False
+        cancelled=self.history.cancel_batch_run(sid)
+        if cancelled is None:return False
         self.file_batches.cancel_run(sid,run['run_id'])
         self.batch_active_runs.pop(run['run_id'],None);self.batch_contexts.pop(run['run_id'],None)
-        self.history.cancel_batch_run(sid)
         counts=self.history.batch_progress(sid,run['run_id'])
         self.update_file_translation_job(sid,{'translation_status':'cancelled',
             'translation_percent':round(100*counts['done']/max(1,counts['total'])),
@@ -1711,9 +1825,11 @@ class Window(QMainWindow):
         for run in self.history.resumable_batch_runs():
             if run['run_id'] in self.batch_active_runs:continue
             try:self.start_file_translation(run['session_id'])
-            except Exception:continue
+            except Exception as error:
+                self.set_translation_status(False,str(error) or tr('批量翻译恢复失败'))
 
     def on_translation(self,sid,ident,text,success):
+        if self._closed:return
         if sid.startswith('test:'):
             if self.dialog and self.dialog.isVisible():self.dialog.test_result(text,success)
             else:self.notify((tr('连接正常 · ') if success else tr('连接失败 · '))+text)
@@ -1721,28 +1837,36 @@ class Window(QMainWindow):
         if ident.startswith('draft:'):
             if self.drafts.translated(ident,text,success):
                 self.set_translation_status(success,'' if success else text)
-                self.refresh_desktop()
                 if sid==self.view_session:self.render()
+                else:self.refresh_desktop()
             return
         self.active_jobs.discard(ident)
         if ident in self.stale_translation_jobs or self.history.batch_run(sid):
             self.stale_translation_jobs.discard(ident)
-            self.pump(sid);self.pump_waiting()
+            self.pump_waiting()
+            if sid not in self.translation_sessions:self.pump(sid)
             return
         if not self.history.segment(ident):
             # A deleted session must not strand other work behind a formerly full queue.
+            pumped=set()
             for active_sid in {self.current_session,self.view_session}:
-                if active_sid:self.pump(active_sid)
-            self.pump_waiting()
+                if active_sid:self.pump(active_sid);pumped.add(active_sid)
+            for waiting_sid in list(self.translation_sessions):
+                if waiting_sid not in pumped:self.pump(waiting_sid)
+                if self.translator.jobs.full():break
             return
         self.history.update(ident,'done' if success else 'failed',text if success else '', '' if success else text)
         if success:self.drafts.finish(ident)
         self.set_translation_status(success,'' if success else text)
+        pumped={sid}
         self.pump(sid)
-        if self.current_session and self.current_session!=sid:self.pump(self.current_session)
-        self.pump_waiting()
-        self.refresh_desktop()
+        if self.current_session and self.current_session not in pumped:
+            self.pump(self.current_session);pumped.add(self.current_session)
+        for waiting_sid in list(self.translation_sessions):
+            if waiting_sid not in pumped:self.pump(waiting_sid)
+            if self.translator.jobs.full():break
         if sid==self.view_session:self.render()
+        else:self.refresh_desktop()
 
     def retry_current(self):
         if not self.view_session:
@@ -1778,10 +1902,12 @@ class Window(QMainWindow):
             self.notify(tr('当前会话没有可合并的字幕'));return
         if ResegmentDialog(groups,self).exec()!=ResegmentDialog.DialogCode.Accepted:return
         self.history.apply_merges(sid,groups)
-        self._caption_key=None;self.render_now()
+        self.browser.request_rebase();self.render_now()
         if self.settings['translate']:
-            self.start_file_translation(sid)
-            self.notify(tr('已合并 {0} 处字幕并提交重新翻译，可撤销').format(len(groups)))
+            if self.start_file_translation(sid):
+                self.notify(tr('已合并 {0} 处字幕并提交重新翻译，可撤销').format(len(groups)))
+            else:
+                self.notify(tr('已合并 {0} 处字幕，可撤销；请检查翻译设置后重试翻译').format(len(groups)))
         else:
             self.notify(tr('已合并 {0} 处字幕，可撤销').format(len(groups)))
 
@@ -1793,7 +1919,7 @@ class Window(QMainWindow):
         if self.resegment_busy(sid):
             self.notify(tr('该会话正在翻译，请等待完成后再撤销'));return
         if not self.history.restore_backup(sid,backup['id']):return
-        self._caption_key=None;self.render_now()
+        self.browser.request_rebase();self.render_now()
         self.notify(tr('已恢复重新分句前的分段'))
 
     def open_settings(self,*_,page=None):
@@ -1817,8 +1943,26 @@ class Window(QMainWindow):
             self.dialog.tabs.setCurrentIndex(self.dialog.desktop_tab)
             self.preview_desktop(self.dialog.desktop_editor.values())
         if self.worker:self.dialog.gain_preview.connect(self.worker.update_gain)
+        should_restart=False
         if self.dialog.exec()==SettingsDialog.DialogCode.Accepted:
-            self.apply_translation_settings(self.dialog.settings)
+            new_settings=self.dialog.settings
+            old_profile=self.profile()
+            new_profiles=new_settings.get('profiles') or []
+            new_profile=next((p for p in new_profiles if p.get('id')==new_settings.get('selected_profile')),new_profiles[0] if new_profiles else {})
+            secret_changed=bool(self.dialog.save_job and new_profile.get('id') in getattr(self.dialog.save_job,'saved_secret_ids',set()))
+            translation_changed=(
+                self.settings.get('translate')!=new_settings.get('translate')
+                or self.settings.get('target_language')!=new_settings.get('target_language')
+                or self.settings.get('selected_profile')!=new_settings.get('selected_profile')
+                or old_profile!=new_profile
+                or self.settings.get('domain_bias')!=new_settings.get('domain_bias')
+                or self.settings.get('profiles')!=new_settings.get('profiles')
+                or secret_changed)
+            if translation_changed:
+                self.apply_translation_settings(new_settings)
+            else:
+                self.settings=new_settings
+                self.sync_translation_controls();self.refresh_provider()
             if self.worker:self.worker.update_gain(self.settings.get('agc'))
             self.apply_display()
             self.sync_live_asr_controls()
@@ -1827,8 +1971,9 @@ class Window(QMainWindow):
                     tr('界面语言已更改，需要重新启动程序才能生效。现在重启吗？'),
                     QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
                 if answer==QMessageBox.StandardButton.Yes:
-                    self.restart_application();return
-                self.notify(tr('界面语言已更改，完全退出程序后重新启动生效'))
+                    should_restart=True
+                else:
+                    self.notify(tr('界面语言已更改，完全退出程序后重新启动生效'))
             else:self.notify(tr('设置已保存'))
         else:
             self.apply_display()
@@ -1839,7 +1984,8 @@ class Window(QMainWindow):
         # Otherwise every later global theme change repolishes all past dialogs.
         dialog.secrets.clear();dialog.key.clear();dialog.deleteLater()
         self._tray_dialog_hidden=False
-        if self._exit_requested:QTimer.singleShot(0,self.close)
+        if should_restart:self.restart_application()
+        elif self._exit_requested:QTimer.singleShot(0,self.close)
 
     def test_connection(self,profile,key):
         try:self.translator.enqueue('test:'+uuid.uuid4().hex,'test','This is a test of real-time bilingual subtitles.',[],profile,key)
@@ -1876,6 +2022,9 @@ class Window(QMainWindow):
         self.history.delete_session(sid)
         self.drafts.discard_session(sid)
         self.translation_sessions.pop(sid,None)
+        queue_job=self.file_queue.job_for_session(sid)
+        if queue_job:
+            queue_job['session']=None;self.file_queue.save();self.file_queue.changed.emit()
         if self._jump and self._jump.get('sid')==sid:self._jump=None
         if self.search_dialog:
             self.search_dialog.invalidate(rerun=self.search_dialog.isVisible())
@@ -1893,7 +2042,11 @@ class Window(QMainWindow):
         if self.export_dialog is None:
             self.export_dialog=ExportDialog(self.history,self)
             self.export_dialog.exported.connect(lambda text:self.notify(text.splitlines()[0] if text else tr('导出完成')))
-        self.export_dialog.refresh(self.view_session or self.current_session)
+        preferred=self.view_session or self.current_session
+        if self.export_dialog.isVisible():
+            self.export_dialog.refresh(preferred)
+        else:
+            self.export_dialog.set_preferred_session(preferred)
         self.export_dialog.show();self.export_dialog.raise_();self.export_dialog.activateWindow()
 
     def export_current(self):
@@ -1942,11 +2095,12 @@ class Window(QMainWindow):
     def render(self):
         if not self.render_pending:
             self.render_pending=True
-            QTimer.singleShot(100,self.render_now)
+            self._render_timer.start()
 
     def render_now(self,force=False):
+        self._render_timer.stop()
         self.render_pending=False
-        if self.closing:return
+        if self.closing or self._closed:return
         self.apply_reading_mode()
         self.refresh_desktop()
         if self._in_tray or self.isMinimized() or (self.dialog and self.dialog.isVisible() and not force):
@@ -1959,8 +2113,8 @@ class Window(QMainWindow):
         self.retry_button.setEnabled(bool(session))
         if not session:
             self._jump=None
+            self._window_at_tail=True
             self.refresh_translation_warning()
-            self._caption_key=None
             self._caption_session=None
             self.browser.clear_state()
             self.subtitle.setText(tr('本地 NPU 转录，云端多语言翻译'))
@@ -1990,7 +2144,13 @@ class Window(QMainWindow):
             if not target or target['session_id']!=sid:
                 self.notify(tr('目标字幕已被删除，无法定位'))
             else:
-                rows=self.history.rows(sid) if self.session_settled(sid) else self.history.rows_around(sid,target['seq'],60,60)
+                settled=self.session_settled(sid)
+                rows=self.history.rows(sid) if settled else self.history.rows_around(sid,target['seq'],60,60)
+                if settled:
+                    self._window_at_tail=True
+                else:
+                    max_seq=self.history.db.execute('SELECT COALESCE(MAX(seq),0) FROM segments WHERE session_id=?',(sid,)).fetchone()[0]
+                    self._window_at_tail=bool(rows) and max(row['seq'] for row in rows)>=max_seq
                 rows=self.drafts.rows(sid,rows)
                 self.refresh_translation_warning(rows)
                 seqs=[row.get('seq') for row in rows if row.get('seq') is not None]
@@ -2006,6 +2166,7 @@ class Window(QMainWindow):
         rebase=self.browser.consume_rebase()
         if reset or self.browser.following or rebase:
             tail_rows=self.history.rows(sid,None if self.session_settled(sid) else self.row_limit)
+            self._window_at_tail=True
             self.refresh_translation_warning(tail_rows)
             self.more_rows.setVisible(count>len(tail_rows))
             rows=self.drafts.rows(sid,tail_rows)
@@ -2029,7 +2190,17 @@ class Window(QMainWindow):
                 key=row_identity(row)
                 if key not in visible_keys:key=visible_ids.get(row.get('id'),key)
                 if key in visible_keys:by_key[key]=row
-            rows=[by_key.get(row_identity(row),row) for row in visible]
+            active_draft_ids={r['id'] for r in self.drafts.entries.values() if r['session_id']==sid}
+            rows=[]
+            for row in visible:
+                key=row_identity(row)
+                if key in by_key:
+                    rows.append(by_key[key])
+                elif str(row.get('id','')).startswith('draft:') and row.get('id') not in active_draft_ids:
+                    # Drop withdrawn or failed provisional drafts even while paused.
+                    continue
+                else:
+                    rows.append(row)
             self.refresh_translation_warning(rows)
             seqs=[row.get('seq') for row in rows if row.get('seq') is not None]
             if seqs:self.more_rows.setVisible(min(seqs)>1)
@@ -2041,14 +2212,17 @@ class Window(QMainWindow):
         super().changeEvent(event)
         if event.type()==QEvent.Type.WindowStateChange:
             if self.isMinimized() and not getattr(self,'closing',False) and getattr(self,'settings',{}).get('minimize_to_tray',True):
-                QTimer.singleShot(0,self.hide_to_tray)
+                QTimer.singleShot(0,self,lambda:self.hide_to_tray() if self.isMinimized() else None)
             elif getattr(self,'workbench_dirty',False) and not self.isMinimized():self.render()
 
     def closeEvent(self,event):
         if self._closed:event.accept();return
-        self._sessions_refresh_timer.stop()
         if not self._exit_requested and not self.closing and self.settings.get('close_to_tray',True):
             if self.hide_to_tray():event.ignore();return
+        self._sessions_refresh_timer.stop()
+        self.search_timer.stop()
+        self.notice_timer.stop()
+        self._render_timer.stop()
         inventory=getattr(QApplication.instance(),'_audio_inventory',None)
         running=(self.worker and self.worker.isRunning()) or self.translator.isRunning() or self.file_batches.isRunning() or bool(self.batch_active_runs) or (inventory and inventory.isRunning())
         if running:
@@ -2056,6 +2230,7 @@ class Window(QMainWindow):
                 self.closing=True
                 self.file_queue.pause(True);self.file_queue.set_available(False)
                 if self.file_dialog:self.file_dialog.hide()
+                if self.export_dialog:self.export_dialog.hide()
                 if self.worker:
                     self.worker.quit_requested.set()
                     self.worker.download_cancel.set()
@@ -2064,17 +2239,17 @@ class Window(QMainWindow):
                     self.worker.commands.put(None)
                 self.interrupt_active_file_translations()
                 self.file_batches.stop()
-                # Bounded wait: the HTTP helper is daemonized, so the QThread
-                # should leave quickly even when a socket is still blocked.
-                self.file_batches.wait(1000)
                 if hasattr(self.translator,'stop'):self.translator.stop()
                 self.sync_tray()
             self.set_state(tr('正在保存并退出…'))
             event.ignore()
-            QTimer.singleShot(200,self.close)
+            QTimer.singleShot(200,self,self.close)
         else:
             self.closing=True
-            self.file_batches.stop();self.file_batches.wait(1000)
+            self.file_batches.stop();self.file_batches.wait(200)
+            if hasattr(self,'command_server') and self.command_server:self.command_server.close()
+            if self.file_dialog:self.file_dialog.close()
+            if self.export_dialog:self.export_dialog.close()
             if self.search_dialog:self.search_dialog.close()
             for dialog in list(self.review_dialogs.values()):dialog.close()
             self.desktop.shutdown()
@@ -2094,7 +2269,6 @@ def main():
     application=QApplication(sys.argv)
     application.setApplicationName(tr('实时字幕'));application.setApplicationDisplayName(tr('实时字幕'))
     application.setFont(QFont('Microsoft YaHei UI',10))
-    application.setStyleSheet(STYLE)
     application.setQuitOnLastWindowClosed(False)
     DATA.mkdir(parents=True,exist_ok=True)
     lock=QLockFile(str(DATA/'application.lock'))

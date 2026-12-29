@@ -24,29 +24,54 @@ REPO = 'FluidInference/parakeet-tdt-0.6b-v2-ov'
 
 def main():
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
-    items = requests.get(f'https://huggingface.co/api/models/{REPO}/tree/{REVISION}', timeout=30).json()
+    response = requests.get(f'https://huggingface.co/api/models/{REPO}/tree/{REVISION}', timeout=30)
+    response.raise_for_status()
+    items = response.json()
+    if not isinstance(items, list):
+        raise RuntimeError('Unexpected Hugging Face tree response')
     def fetch(item):
-        name, size = item['path'], item.get('size', 0)
-        if name.startswith('.'):
+        if not isinstance(item, dict) or item.get('type', 'file') != 'file':
             return
+        name, size = item.get('path', ''), item.get('size', 0)
+        if not name or name.startswith('.') or Path(name).name != name:
+            return
+        expected_sha = ((item.get('lfs') or {}).get('oid') or '').lower()
         dst = MODEL_DIR / name
         if dst.exists() and dst.stat().st_size == size:
-            return
+            if not expected_sha:
+                return
+            with dst.open('rb') as stream:
+                if hashlib.file_digest(stream, 'sha256').hexdigest() == expected_sha:
+                    return
         print(f'Downloading {name}: {size / 1e6:.1f} MB', flush=True)
-        with requests.get(f'https://huggingface.co/{REPO}/resolve/{REVISION}/{name}', stream=True, timeout=(30, 120)) as res:
+        part = dst.with_suffix(dst.suffix + '.part')
+        with requests.get(f'https://huggingface.co/{REPO}/resolve/{REVISION}/{name}',
+                          headers={'Accept-Encoding': 'identity'}, stream=True, timeout=(30, 120)) as res:
             res.raise_for_status()
-            with dst.with_suffix(dst.suffix + '.part').open('wb') as f:
+            with part.open('wb') as f:
                 for chunk in res.iter_content(4 * 1024 * 1024):
-                    f.write(chunk)
-        if dst.with_suffix(dst.suffix + '.part').stat().st_size != size:
+                    if chunk:
+                        f.write(chunk)
+        if part.stat().st_size != size:
+            part.unlink(missing_ok=True)
             raise RuntimeError(f'Incomplete download: {name}')
-        dst.with_suffix(dst.suffix + '.part').replace(dst)
+        if expected_sha:
+            with part.open('rb') as stream:
+                if hashlib.file_digest(stream, 'sha256').hexdigest() != expected_sha:
+                    part.unlink(missing_ok=True)
+                    raise RuntimeError(f'SHA-256 mismatch: {name}')
+        part.replace(dst)
         print(f'Finished {name}', flush=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         list(pool.map(fetch, items))
-    manifest = {p.name: hashlib.file_digest(p.open('rb'), 'sha256').hexdigest()
-                for p in MODEL_DIR.iterdir() if p.is_file() and p.name != 'manifest.json'}
-    (MODEL_DIR / 'manifest.json').write_text(json.dumps({'repository': REPO, 'revision': REVISION, 'sha256': manifest}, indent=2))
+    manifest = {}
+    for p in MODEL_DIR.iterdir():
+        if p.is_file() and p.name != 'manifest.json' and not p.name.endswith('.part'):
+            with p.open('rb') as stream:
+                manifest[p.name] = hashlib.file_digest(stream, 'sha256').hexdigest()
+    temp = MODEL_DIR / 'manifest.json.tmp'
+    temp.write_text(json.dumps({'repository': REPO, 'revision': REVISION, 'sha256': manifest}, indent=2), 'utf-8')
+    temp.replace(MODEL_DIR / 'manifest.json')
     print(str(MODEL_DIR), flush=True)
 
 if __name__ == '__main__':

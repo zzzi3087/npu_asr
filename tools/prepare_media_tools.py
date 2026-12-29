@@ -14,7 +14,7 @@ def main():
     parser=argparse.ArgumentParser();parser.add_argument('--directory',type=Path,default=ROOT/'build/media-tools')
     parser.add_argument('--archive',type=Path);args=parser.parse_args()
     info=json.loads((ROOT/'resources/media-tools.json').read_text('utf-8'))
-    target=args.directory.resolve();target.mkdir(parents=True,exist_ok=True)
+    target=args.directory.resolve();target.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='livecaptions-ffmpeg-build-') as temp:
         archive=args.archive or Path(temp)/'ffmpeg.zip'
         if not args.archive:
@@ -24,6 +24,7 @@ def main():
                     for block in response.iter_content(1024*1024):out.write(block)
         with archive.open('rb') as stream:digest=hashlib.file_digest(stream,'sha256').hexdigest()
         if archive.stat().st_size!=info['size'] or digest!=info['sha256']:raise RuntimeError('FFmpeg archive integrity mismatch')
+        staging=Path(temp)/'extracted';staging.mkdir(parents=True,exist_ok=True)
         with zipfile.ZipFile(archive) as z:
             for name in z.namelist():
                 parts=Path(name).parts
@@ -33,11 +34,14 @@ def main():
                 if relative.name=='ffplay.exe':continue
                 if relative.parts[0]!='bin' and relative.name!='LICENSE.txt':continue
                 if name.endswith('/'):continue
-                destination=target/relative;destination.parent.mkdir(parents=True,exist_ok=True)
+                destination=staging/relative;destination.parent.mkdir(parents=True,exist_ok=True)
                 with z.open(name) as src,destination.open('wb') as dst:shutil.copyfileobj(src,dst)
         for name in ('ffmpeg.exe','ffprobe.exe'):
-            if not (target/'bin'/name).is_file():raise RuntimeError('Missing media executable')
-        shutil.copyfile(ROOT/'resources/media-tools.json',target/'BUILD.json')
+            if not (staging/'bin'/name).is_file():raise RuntimeError('Missing media executable')
+        shutil.copyfile(ROOT/'resources/media-tools.json',staging/'BUILD.json')
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.move(str(staging),str(target))
     print(json.dumps({'media_tools_ready':True,'directory':str(target),'pinned_archive_verified':True}))
 
 if __name__=='__main__':main()

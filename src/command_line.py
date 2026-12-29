@@ -11,7 +11,7 @@ from pathlib import Path
 
 SOCKET_NAME='LiveCaptions-command-'+re.sub(r'[^A-Za-z0-9_-]','_',os.environ.get('USERNAME','user'))
 LIVE_COMMANDS={'state','capture','files','model','language','file-model','file-language','translate',
-    'target','session-open','sidebar','desktop','quit','session-export','settings-apply'}
+    'target','session-open','sidebar','desktop','quit','session-export'}
 HELP=[
     ('status','查看程序状态（版本、设置摘要、队列、历史数量、是否在运行）'),
     ('state','查看正在运行的程序的实时状态（需要程序在运行）'),
@@ -49,7 +49,7 @@ def _data_dir():
 def _read_only_db():
     path=_data_dir()/'history.sqlite3'
     if not path.is_file():return None
-    return sqlite3.connect(f'file:{path.as_posix()}?mode=ro',uri=True)
+    return sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)
 
 
 def _settings():
@@ -154,7 +154,8 @@ def headless(command,args):
 
 
 def _import_srt(path):
-    from storage import History
+    from storage import History,utc_now
+    import uuid
     text=Path(path).read_text('utf-8-sig')
     cues=[]
     for block in re.split(r'\r?\n\r?\n+',text.strip()):
@@ -163,9 +164,9 @@ def _import_srt(path):
         if timing is None:continue
         match=re.match(r'(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)',lines[timing])
         if not match:continue
-        values=[int(value) for value in match.groups()]
-        start=values[0]*3600000+values[1]*60000+values[2]*1000+values[3]
-        end=values[4]*3600000+values[5]*60000+values[6]*1000+values[7]
+        g=match.groups()
+        start=int(g[0])*3600000+int(g[1])*60000+int(g[2])*1000+int((g[3]+'000')[:3])
+        end=int(g[4])*3600000+int(g[5])*60000+int(g[6])*1000+int((g[7]+'000')[:3])
         body=lines[timing+1:]
         if not body:continue
         cues.append((body[0],' '.join(body[1:]).strip(),start,end))
@@ -173,9 +174,15 @@ def _import_srt(path):
     history=History()
     try:
         sid=history.create_session(Path(path).stem,{'name':'命令行导入','model':'import'})
-        for source,translation,start,end in cues:
-            ident=history.add(sid,source,start,end,'done' if translation else 'disabled')
-            if translation:history.update(ident,'done',translation)
+        now=utc_now()
+        with history.db:
+            for seq,(source,translation,start,end) in enumerate(cues,1):
+                s_ms=max(0,int(start));e_ms=max(s_ms+200,int(end))
+                history.db.execute(
+                    'INSERT INTO segments (id,session_id,seq,created_at,start_ms,end_ms,en,zh,status,error,uncertain) '
+                    'VALUES (?,?,?,?,?,?,?,?,?,?,0)',
+                    (uuid.uuid4().hex,sid,seq,now,s_ms,e_ms,source,translation,'done' if translation else 'disabled',''))
+        history.finish(sid)
         return {'session':sid,'cues':len(cues)}
     finally:history.close()
 
@@ -207,13 +214,14 @@ def dispatch(argv):
 
 def attach_console():
     """Give a windowless executable a console so PowerShell sees the output."""
+    if os.name!='nt':return
     if sys.stdout is not None and not getattr(sys,'frozen',False):return
     import ctypes
     kernel32=ctypes.windll.kernel32
     if not kernel32.AttachConsole(-1):kernel32.AllocConsole()
     for name in ('stdout','stderr'):
-        try:setattr(sys,name,open('CONOUT$','w',encoding='utf-8',errors='replace',closefd=False))
-        except OSError:pass
+        try:setattr(sys,name,open('CONOUT$','w',encoding='utf-8',errors='replace'))
+        except (OSError,ValueError):pass
 
 
 def main(argv):

@@ -213,11 +213,16 @@ STYLE=stylesheet()
 def apply_theme(application,colors,typography=None):
     colors=normalize_colors(colors)
     t=normalize_typography(typography)
-    style=stylesheet(colors,t)
-    # Caption fonts/spacing do not change widget CSS. Avoid repolishing every
-    # control and font picker for an unrelated subtitle edit.
+    # Caption fonts/spacing do not change widget CSS. Avoid regenerating CSS and
+    # repolishing every control and font picker for an unrelated subtitle edit.
     theme_key=(tuple(sorted(colors.items())),t['ui_font'],t['ui_size'],t['ui_letter'],t['control_padding'])
-    if getattr(application,'_parakeet_theme_key',None)==theme_key and application.styleSheet()==style:return False
+    if getattr(application,'_parakeet_theme_key',None)==theme_key:
+        cached_style=getattr(application,'_parakeet_stylesheet',None)
+        if cached_style is not None and application.styleSheet()==cached_style:return False
+    style=stylesheet(colors,t)
+    if getattr(application,'_parakeet_theme_key',None)==theme_key and application.styleSheet()==style:
+        application._parakeet_stylesheet=style
+        return False
     palette=QPalette()
     roles={'Window':'window_bg','WindowText':'text','Base':'input_bg','AlternateBase':'panel_bg',
         'Text':'text','Button':'button_bg','ButtonText':'text','BrightText':'heading',
@@ -233,4 +238,5 @@ def apply_theme(application,colors,typography=None):
     if application.font()!=font:application.setFont(font)
     application.setStyleSheet(style)
     application._parakeet_theme_key=theme_key
+    application._parakeet_stylesheet=style
     return True
