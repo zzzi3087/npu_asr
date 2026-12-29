@@ -215,12 +215,16 @@ class AudioWorker(QThread):
         confirmation={'confirmation_wait':options.get('confirmation_wait',3.)} if cls is Recognizer else {}
         legacy=options.get('legacy_segmentation',False)
         parakeet_only={'legacy_segmentation':legacy} if cls is Recognizer else {}
-        record=options.get('segmentation')=='record'
-        final_delivery={'final_delivery_enabled':False if record else options.get('final_delivery_enabled',True),
+        from segmentation import normalize_segmentation
+        seg_mode=normalize_segmentation(options.get('segmentation','balanced'))
+        # In "精校 · 整句优先" mode, prioritize sentence completeness over the
+        # hard word/wall-clock delivery gate so long spoken sentences stay intact.
+        sentence_first=seg_mode=='sentence'
+        final_delivery={'final_delivery_enabled':False if sentence_first else options.get('final_delivery_enabled',True),
             'final_delivery_wait':4. if legacy else options.get('final_delivery_wait',6.),
             'final_delivery_words':options.get('final_delivery_words',35)}
         recognizer = cls(self.engine, self.emit, quiet=options['quiet'], interval=options['interval'],
-            segmentation=options.get('segmentation','balanced'),agc=self.live_gain,gain_provider=lambda:self.live_gain,
+            segmentation=seg_mode,agc=self.live_gain,gain_provider=lambda:self.live_gain,
             progressive=options.get('progressive_translation',True),
             progressive_limit=options.get('progressive_translation_limit',2),
             progressive_interval=options.get('progressive_translation_interval',1.),

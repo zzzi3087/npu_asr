@@ -1,0 +1,395 @@
+"""Optional Intel NPU semantic punctuation & sentence-boundary engine.
+
+Uses pinned ``punctuate-all-fp16`` (XLM-RoBERTa-base, 555 MB, on-demand
+download via model_manager — never bundled in installer).
+
+Used strictly by the ``sentence`` ("精校 · 整句优先") mode on the rolling
+tail window (<=3 rows, <=20 s, <=85 words). Gracefully falls back to the
+deterministic rule engine when the model is not downloaded, Intel NPU is
+unavailable, or the text is outside the model's safe budget.
+"""
+import json
+import re
+import threading
+import time
+from pathlib import Path
+
+from app_paths import DATA
+from model_manager import model_dir, needs_download
+from text_rules import (
+    ABBREVIATIONS,
+    EXTRA_ABBREVIATIONS,
+    SENTENCE_END_ABBREVIATIONS,
+    complete_text,
+    incomplete_english_clause,
+    is_cjk_text,
+    is_english_predicate_continuation,
+    rule_language,
+    suspicious_terminal,
+)
+
+MODEL_ID = 'punctuate-all-fp16'
+_SEQ_LEN = 128
+_END_PROB_THRESHOLD = 0.65
+_COMMA_PROB_THRESHOLD = 0.50
+_ABBREV_RE = re.compile(r'(?:[A-Za-z]\.){2,}')
+_STRIP_LEAD_RE = re.compile(r'^["“”(\[{]+')
+_STRIP_TRAIL_RE = re.compile(r'[.,!?;:"“”()\[\]{}]+$')
+
+
+def _cap_first(text):
+    for i, ch in enumerate(text):
+        if ch.isalpha():
+            return text[:i] + ch.upper() + text[i + 1:] if 'a' <= ch <= 'z' else text
+    return text
+
+
+def _is_known_abbrev(word):
+    clean = _STRIP_LEAD_RE.sub('', word).rstrip('"\'”’)]}')
+    if not clean or not clean.endswith('.'):
+        return False
+    if _ABBREV_RE.fullmatch(clean):
+        return True
+    bare = clean[:-1].casefold()
+    return (
+        bare in ABBREVIATIONS
+        or bare in EXTRA_ABBREVIATIONS
+        or bare in SENTENCE_END_ABBREVIATIONS
+        or (len(bare) == 1 and bare.isalpha())
+    )
+
+
+def _strip_word(word):
+    cleaned = _STRIP_TRAIL_RE.sub('', _STRIP_LEAD_RE.sub('', word)).lower()
+    return cleaned or word.lower()
+
+
+def _guard_allows_split(left_words, right_words, language='auto'):
+    if len(left_words) < 2 or not right_words:
+        return False
+    left_txt = ' '.join(left_words)
+    right_txt = ' '.join(right_words[:8])
+    guards = rule_language(left_txt + ' ' + right_txt, language)
+    if suspicious_terminal(left_txt, right_txt, guards):
+        return False
+    bare_left = re.sub(r'\.+$', '', left_txt).strip()
+    if not complete_text(bare_left, guards):
+        return False
+    if guards == 'English':
+        if incomplete_english_clause(bare_left, 'English'):
+            return False
+        if is_english_predicate_continuation(right_txt, 'English'):
+            return False
+    return True
+
+
+def is_available():
+    """Cheap check (no model load) whether the optional NPU model is present."""
+    try:
+        return not needs_download(MODEL_ID)
+    except Exception:
+        return False
+
+
+class NPUPunctuator:
+    """Lazy, thread-safe OpenVINO Intel NPU wrapper for punctuate-all FP16."""
+
+    def __init__(self, directory=None, device='NPU', seq_len=_SEQ_LEN, threshold=_END_PROB_THRESHOLD):
+        self._explicit_dir = Path(directory) if directory else None
+        self.device = device
+        self.seq_len = seq_len
+        self.threshold = threshold
+        self._lock = threading.Lock()
+        self._ready = False
+        self._failed = False
+        self._tok = None
+        self._id2label = {}
+        self._pad_id = 1
+        self._req = None
+        self.exec_device = ''
+        self.last_error = ''
+
+    def _ensure_loaded(self):
+        if self._ready:
+            return True
+        if self._failed:
+            return False
+        with self._lock:
+            if self._ready:
+                return True
+            if self._failed:
+                return False
+            try:
+                if self._explicit_dir is not None:
+                    folder = self._explicit_dir
+                else:
+                    if needs_download(MODEL_ID):
+                        return False
+                    folder = model_dir(MODEL_ID)
+                import openvino as ov
+                from tokenizers import Tokenizer
+                core = ov.Core()
+                if self.device == 'NPU' and 'NPU' not in core.available_devices:
+                    self._failed = True
+                    self.last_error = 'Intel NPU unavailable'
+                    return False
+                cache_dir = DATA / 'ov-cache'
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                core.set_property({'CACHE_DIR': str(cache_dir)})
+                cfg = json.loads((folder / 'config.json').read_text(encoding='utf-8'))
+                self._id2label = {int(k): v for k, v in cfg['id2label'].items()}
+                self._pad_id = int(cfg.get('pad_token_id', 1))
+                self._tok = Tokenizer.from_file(str(folder / 'tokenizer.json'))
+                onnx_path = folder / 'model_fp16.onnx'
+                if not onnx_path.is_file():
+                    onnx_path = folder / 'onnx' / 'model_fp16.onnx'
+                model = core.read_model(str(onnx_path))
+                model.reshape({inp.any_name: [1, self.seq_len] for inp in model.inputs})
+                compiled = core.compile_model(model, self.device)
+                self._req = compiled.create_infer_request()
+                self.exec_device = str(compiled.get_property('EXECUTION_DEVICES'))
+                self._ready = True
+                return True
+            except Exception as exc:
+                self._failed = True
+                self.last_error = str(exc)
+                return False
+
+    def predict(self, raw_words):
+        """Return ``[(word_text, is_sentence_end), ...]`` or ``None`` if unavailable."""
+        if not raw_words or not self._ensure_loaded():
+            return None
+        import numpy as np
+        clean = [_strip_word(w) for w in raw_words]
+        with self._lock:
+            enc = self._tok.encode(clean, is_pretokenized=True)
+            n_tok = len(enc.ids)
+            if n_tok <= 0 or n_tok > self.seq_len:
+                return None
+            ids = np.full((1, self.seq_len), self._pad_id, dtype=np.int64)
+            mask = np.zeros((1, self.seq_len), dtype=np.int64)
+            ids[0, :n_tok] = enc.ids[:n_tok]
+            mask[0, :n_tok] = 1
+            res = self._req.infer({'input_ids': ids, 'attention_mask': mask})
+            logits = res['logits'][0, :n_tok]
+        mx = logits.max(axis=-1, keepdims=True)
+        ex = np.exp(logits - mx)
+        probs = ex / ex.sum(axis=-1, keepdims=True)
+        word_last = {}
+        for ti, wi in enumerate(enc.word_ids[:n_tok]):
+            if wi is not None:
+                word_last[wi] = ti
+        out = []
+        for wi, orig in enumerate(raw_words):
+            ti = word_last.get(wi)
+            if ti is None:
+                out.append((orig, False))
+                continue
+            p = probs[ti]
+            p_end = float(p[1] + p[3])
+            lbl = self._id2label.get(int(np.argmax(p)), '0')
+            bare = re.sub(r'[.,?]+$', '', orig)
+            if lbl in ('.', '?') and p_end >= self.threshold:
+                mark = '?' if p[3] > p[1] else '.'
+                out.append((bare + mark, True))
+            elif lbl == ',' and float(p[2]) >= _COMMA_PROB_THRESHOLD:
+                out.append((bare + ',', False))
+            else:
+                if orig.endswith('!'):
+                    out.append((orig, True))
+                elif orig.endswith('.') and not _is_known_abbrev(orig):
+                    out.append((bare, False))
+                else:
+                    out.append((orig, False))
+        return out
+
+
+def plan_npu_tail_revision(rows, punctuator, language='auto',
+                           max_back=2, max_age_ms=20000, max_revisions=2, max_words=85):
+    """Build an atomic tail re-boundary action using ``NPUPunctuator``.
+
+    Returns ``None`` when no change is needed or the model is unavailable.
+    """
+    if not punctuator or not rows or len(rows) < 2:
+        return None
+    tail = list(rows[-(max_back + 1):])
+    newest_end = int(tail[-1].get('end_ms', 0))
+    # Keep only contiguous unpinned rows inside age & revision bounds.
+    selected = []
+    for row in reversed(tail):
+        if row.get('pinned'):
+            break
+        if int(row.get('revision', 0)) >= max_revisions:
+            break
+        if newest_end - int(row.get('start_ms', newest_end)) > max_age_ms and selected:
+            break
+        selected.append(row)
+    selected.reverse()
+    if len(selected) < 2:
+        return None
+    all_words = []
+    meta = []
+    for rw in selected:
+        txt = (rw.get('en') or '').strip()
+        if not txt or is_cjk_text(txt):
+            return None
+        ws = txt.split()
+        s_ms = int(rw.get('start_ms', 0))
+        e_ms = max(s_ms + 1, int(rw.get('end_ms', s_ms + 500)))
+        for j, w in enumerate(ws):
+            all_words.append(w)
+            t_s = s_ms + int((e_ms - s_ms) * j / max(1, len(ws)))
+            t_e = s_ms + int((e_ms - s_ms) * (j + 1) / max(1, len(ws)))
+            meta.append((t_s, max(t_s + 1, t_e)))
+    if len(all_words) < 4 or len(all_words) > max_words:
+        return None
+    preds = punctuator.predict(all_words)
+    if preds is None:
+        return None
+    groups = []
+    cur_w, cur_m = [], []
+    for idx, ((pw, is_end), mt) in enumerate(zip(preds, meta)):
+        cur_w.append(pw)
+        cur_m.append(mt)
+        if is_end and len(cur_w) >= 2:
+            rest = [x[0] for x in preds[idx + 1:]]
+            if rest and not _guard_allows_split(cur_w, rest, language):
+                cur_w[-1] = re.sub(r'\.+$', '', cur_w[-1])
+                continue
+            groups.append((cur_w, cur_m, True))
+            cur_w, cur_m = [], []
+    if cur_w:
+        groups.append((cur_w, cur_m, False))
+    new_texts = [_cap_first(' '.join(gw)) for gw, _, _ in groups]
+    old_texts = [(r.get('en') or '').strip() for r in selected]
+    if new_texts == old_texts:
+        return None
+    return {
+        'kind': 'replace',
+        'row_ids': [r['id'] for r in selected],
+        'new_texts': new_texts,
+        'timings': [(gm[0][0], max(gm[0][0] + 1, gm[-1][1])) for _, gm, _ in groups],
+        'uncertain': [not cl and not complete_text(nt, rule_language(nt, language))
+                      for nt, (_, _, cl) in zip(new_texts, groups)],
+        'reason': 'npu_punctuate_all',
+    }
+
+
+def _strip_existing_punct_token(word):
+    """Remove existing sentence/clause punctuation while keeping abbreviations and decimals."""
+    if _is_known_abbrev(word):
+        return word
+    # Preserve decimals / formulas like 3.14 or e.g.
+    if re.search(r'\d\.\d', word):
+        return re.sub(r'[,!?;:"“”()\[\]{}。，！？；：]+$', '', word) or word
+    cleaned = re.sub(r'[.,!?;:。，！？；：]+$', '', word)
+    cleaned = re.sub(r'^["“”(\[{]+', '', cleaned)
+    return cleaned or word
+
+
+def _predict_chunked(words, punctuator, window=72, margin=10):
+    """Predict punctuation across an arbitrarily long word list with overlapping windows."""
+    n = len(words)
+    if n == 0:
+        return []
+    if n <= window:
+        preds = punctuator.predict(words)
+        if preds is not None:
+            return preds
+        if n <= 16:
+            return [(w, False) for w in words]
+        mid = n // 2
+        return _predict_chunked(words[:mid], punctuator, window=mid, margin=0) + \
+               _predict_chunked(words[mid:], punctuator, window=n - mid, margin=0)
+    out = [None] * n
+    stride = max(16, window - 2 * margin)
+    pos = 0
+    while pos < n:
+        end = min(n, pos + window)
+        chunk = words[pos:end]
+        preds = punctuator.predict(chunk)
+        if preds is None:
+            # Subword overflow (>128): recurse with smaller window
+            smaller = max(16, len(chunk) // 2)
+            preds = _predict_chunked(chunk, punctuator, window=smaller, margin=min(4, smaller // 6))
+        keep_lo = 0 if pos == 0 else margin
+        keep_hi = len(chunk) if end == n else len(chunk) - margin
+        for k in range(keep_lo, keep_hi):
+            out[pos + k] = preds[k]
+        if end == n:
+            break
+        pos += stride
+    return [p if p is not None else (words[i], False) for i, p in enumerate(out)]
+
+
+def resegment_session_with_npu(rows, punctuator, language='auto', silence_gap_ms=4000):
+    """Fully re-punctuate and re-segment a completed session using ``NPUPunctuator``.
+
+    Strips existing ASR punctuation (keeping abbreviations/decimals) before
+    scoring so prior bad periods or splits cannot interfere.
+    """
+    if not rows or not punctuator or not punctuator._ensure_loaded():
+        return None
+    # Group into continuous utterances separated only by long silence gaps.
+    runs = []
+    cur = []
+    for row in rows:
+        txt = (row.get('en') or '').strip()
+        if not txt:
+            continue
+        if is_cjk_text(txt):
+            return None
+        if cur:
+            prev = cur[-1]
+            gap = int(row.get('start_ms', 0)) - int(prev.get('end_ms', 0))
+            if gap > silence_gap_ms:
+                runs.append(cur)
+                cur = []
+        cur.append(row)
+    if cur:
+        runs.append(cur)
+    if not runs:
+        return None
+    new_rows = []
+    for run in runs:
+        flat_words = []
+        meta = []
+        for rw in run:
+            ws = (rw.get('en') or '').strip().split()
+            s_ms = int(rw.get('start_ms', 0))
+            e_ms = max(s_ms + 1, int(rw.get('end_ms', s_ms + 500)))
+            for j, w in enumerate(ws):
+                flat_words.append(_strip_existing_punct_token(w))
+                t_s = s_ms + int((e_ms - s_ms) * j / max(1, len(ws)))
+                t_e = s_ms + int((e_ms - s_ms) * (j + 1) / max(1, len(ws)))
+                meta.append((t_s, max(t_s + 1, t_e)))
+        if not flat_words:
+            continue
+        preds = _predict_chunked(flat_words, punctuator)
+        groups = []
+        gw, gm = [], []
+        for idx, ((pw, is_end), mt) in enumerate(zip(preds, meta)):
+            gw.append(pw)
+            gm.append(mt)
+            if is_end and len(gw) >= 2:
+                rest = [x[0] for x in preds[idx + 1:idx + 9]]
+                if rest and not _guard_allows_split(gw, rest, language):
+                    gw[-1] = re.sub(r'\.+$', '', gw[-1])
+                    continue
+                groups.append((gw, gm, True))
+                gw, gm = [], []
+        if gw:
+            groups.append((gw, gm, False))
+        for g_words, g_meta, closed in groups:
+            text = _cap_first(' '.join(g_words)).strip()
+            if not text:
+                continue
+            guards = rule_language(text, language)
+            new_rows.append({
+                'text': text,
+                'start_ms': g_meta[0][0],
+                'end_ms': max(g_meta[0][0] + 1, g_meta[-1][1]),
+                'uncertain': not closed and not complete_text(text, guards),
+                'timing': 'approximate',
+            })
+    return new_rows or None

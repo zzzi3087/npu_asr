@@ -47,6 +47,8 @@ except ValueError:pass
 v['source_language']='Chinese'
 try:validate_configuration(v);raise AssertionError('Unsupported language accepted')
 except ValueError:pass
+bias=default_domain_bias();bias['profiles'][0]['terms']=['custom-term'];bias['parakeet_v3']=True
+assert model_bias(bias,'parakeet-v3')['terms']==['custom-term'] and not model_bias(bias,'parakeet')['terms']
 spec=json.loads((root/'resources/model-catalog.json').read_text('utf-8'))['models']['parakeet-v3']
 assert {f['name'] for f in spec['files']}=={'parakeet_'+part+ext for part in ('encoder','decoder','joint','melspectogram') for ext in ('.xml','.bin')}|{'parakeet_vocab.json','tokenizer.json'}
 assert len({f['sha256'] for f in spec['files']})==len(spec['files'])

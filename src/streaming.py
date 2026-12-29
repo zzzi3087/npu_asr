@@ -6,10 +6,10 @@ from collections import deque
 from pathlib import Path
 import numpy as np
 import onnxruntime as ort
-from segmentation import SentenceAssembler,endpoint_samples,confirmation_wait as normalize_confirmation_wait
-from text_rules import normalized,terminal,complete_text,sentence_boundary,sentence_spans,rule_language,SMALL_NUMBERS,TENS
+from segmentation import MODES,SentenceAssembler,endpoint_samples,normalize_segmentation,confirmation_wait as normalize_confirmation_wait
+from text_rules import (normalized,terminal,complete_text,sentence_boundary,
+    sentence_spans,suspicious_terminal,rule_language,SMALL_NUMBERS,TENS)
 from final_delivery import FinalDeliveryGate,forced_delivery
-from boundary_scoring import prosody_hint
 from audio_gain import DynamicGain,quiet_gain
 from model_manager import model_file
 
@@ -205,9 +205,13 @@ class Recognizer:
         self.confirmation_checks=0
         self.confirmation_result=None
         self.inference_generation=0
+        segmentation=normalize_segmentation(segmentation)
         endpoint='fast' if self.low_latency and segmentation=='balanced' else segmentation
         self.silence_limit=endpoint_samples(endpoint,quiet)
         self.stable_silence_limit=endpoint_samples('fast',quiet) if segmentation=='balanced' else self.silence_limit
+        self.context_hold_limit=int((MODES.get(endpoint,MODES['balanced'])['unterminated']+(.128 if quiet else 0))*16000)
+        self._held_voice_clock=-1
+        self._pause_checked_voice=-1
         self.stable_voice=-1
         self.latest=None
         self.gain = 1.
@@ -287,8 +291,19 @@ class Recognizer:
         """
         held=list(self.segmenter.words)
         extra=list(self.pending_preview)
-        entries=[(word.text,word.stamp,word.end) for word in held]
-        entries.extend((word,stamp,None) for word,stamp in extra)
+        # Only restrict to confirmed words when confirmed words alone already
+        # exceed the threshold; otherwise passing a short `held` causes
+        # `_word_part` to dump it blindly mid-phrase (e.g. ending on "the").
+        if trigger=='words' and extra:
+            held_text=' '.join(word.text for word in held)
+            if held and len(held)>self.delivery.words:
+                entries=[(word.text,word.stamp,word.end) for word in held]
+            else:
+                entries=[(word.text,word.stamp,word.end) for word in held]
+                entries.extend((word,stamp,None) for word,stamp in extra)
+        else:
+            entries=[(word.text,word.stamp,word.end) for word in held]
+            entries.extend((word,stamp,None) for word,stamp in extra)
         if not entries:return False
         text=' '.join(entry[0] for entry in entries)
         language=getattr(self.engine,'language','English')
@@ -379,6 +394,23 @@ class Recognizer:
                 self.voice_samples += len(block)
         return probability
 
+    def _latest_is_complete(self):
+        """True when buffered hypothesis cleanly closes a real sentence."""
+        if not self.latest:
+            return False
+        text=(self.latest.get('text') or '').strip()
+        if not text:
+            return False
+        language=getattr(self.engine,'language','English')
+        words=text.split()
+        if not words or not terminal(words[-1],language=language):
+            return False
+        if not complete_text(text,language):
+            return False
+        if suspicious_terminal(text,'',language):
+            return False
+        return True
+
     def poll(self, stop=False):
         if not self.active:
             events = self.segmenter.update([],None,self.clock/16000,final=stop,
@@ -393,12 +425,26 @@ class Recognizer:
         # A repeatedly unchanged, punctuated tail with word timing covering
         # the latest voice can use the fast endpoint. No extra preview/timer.
         stable_end=self.stable_voice>=self.last_voice_clock and self.silence>=self.stable_silence_limit
-        final = stop or self.silence >= self.silence_limit or stable_end
-        # Once a pause starts, wait for its endpoint rather than decoding the
-        # same words once for a preview and again a few hundred ms later.
+        base_end=self.silence>=self.silence_limit
+        # Two-tier acoustic endpointing: keep the audio buffer alive through
+        # brief mid-sentence pauses when no complete sentence has closed yet,
+        # so Parakeet retains real acoustic context when the speaker resumes.
+        can_hold=(not stop and not self.file_mode and not stable_end
+            and self.latest is not None and not self._latest_is_complete()
+            and self.silence<self.context_hold_limit
+            and self.size+16000<=self.engine.max_samples)
+        hold_check=base_end and can_hold and self._held_voice_clock<self.last_voice_clock
+        final = stop or stable_end or (base_end and not can_hold)
+        # Once a pause starts, perform at most one quick confirmation pass so
+        # trailing punctuation can land early instead of waiting for endpoint.
+        pause_confirm=(2560<=self.silence<self.silence_limit
+            and self.last_infer<self.last_voice_clock
+            and self._pause_checked_voice<self.last_voice_clock
+            and self.size>=8000)
         due_at=self.last_infer+self.refresh_samples()
         if self.confirmation_due is not None:due_at=min(due_at,self.confirmation_due)
-        due = self.size >= (8000 if self.low_latency else 16000) and self.clock>=due_at and self.silence<2560
+        due = (hold_check or pause_confirm
+            or (self.size >= (8000 if self.low_latency else 16000) and self.clock>=due_at and self.silence<2560))
         # Existing polls can flush a genuinely unpublished tail without a new
         # ASR generation and without starting another expensive inference.
         trigger=self.delivery.trigger(self.pending_text())
@@ -443,6 +489,8 @@ class Recognizer:
                 self.stable_voice=self.last_voice_clock
         self.latest=result
         self.last_infer = self.clock
+        if hold_check:self._held_voice_clock=self.last_voice_clock
+        if pause_confirm:self._pause_checked_voice=self.last_voice_clock
         words = result['words']
         if capacity and not final:
             # Keep the last second unconfirmed and two seconds of overlapping audio.
@@ -454,15 +502,9 @@ class Recognizer:
             preview = [(word,self.base/16000+stamp) for word,stamp in result['words'] if stamp >= cutoff]
         self.pending_preview=preview
         hypothesis,ends=timed_hypothesis(result,self.base/16000)
-        prosody=None
-        if (not final and self.pauses and self.size>=16000
-                and len(self.segmenter.words)+len(new)>=14):
-            pause_start=self.pauses[-1][0]-self.base/16000
-            if pause_start>=0.5:
-                prosody=prosody_hint(self.audio,max(0.,pause_start-.85),pause_start)
         events = self.segmenter.update(new,hypothesis,self.clock/16000,uncertain=self.timeline.last_forced,
             final=stop,acoustic_end=final,idle=(self.clock-self.last_voice_clock)/16000,pauses=self.pauses,ends=ends,
-            agreed_through=self.timeline.agreed_through,prosody=prosody)
+            agreed_through=self.timeline.agreed_through)
         for event in events:self.commit(event)
         # The deadline stays expired through blocking inference and fires now
         # that the worker can process the available result.
@@ -519,6 +561,8 @@ class Recognizer:
         self.silence = 0
         self.latest=None
         self.stable_voice=-1
+        self._held_voice_clock=-1
+        self._pause_checked_voice=-1
         self.confirmation_due=None
         self.timeline = Timeline(self.confirmation_wait)
         self.delivery.reset()

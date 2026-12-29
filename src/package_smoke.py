@@ -42,7 +42,7 @@ def main():
         drafts=DraftCaptions();row=drafts.add('fixture',draft);drafts.link('fixture',0,'final',source)
         drafts.translated(row['id'],'临时译文',True);drafts.finish('final');assert not drafts.entries
         result['progressive_caption_replacement']=True
-        result['catalog_loaded']=set(model_manager.catalog())=={'parakeet','parakeet-v3','qwen3-asr-1.7b','mega-asr','silero-vad'}
+        result['catalog_loaded']=set(model_manager.catalog())=={'parakeet','parakeet-v3','qwen3-asr-1.7b','mega-asr','silero-vad','punctuate-all-fp16'}
         result['model_files_bundled']=[str(p.relative_to(RESOURCE_DIR)) for p in RESOURCE_DIR.rglob('*') if p.is_file() and p.suffix.lower() in {'.onnx','.bin','.npy','.npz','.model','.safetensors','.pt','.pth'}]
         assert not result['model_files_bundled'],result['model_files_bundled']
         import i18n
@@ -53,7 +53,7 @@ def main():
         i18n.set_language(i18n.DEFAULT_LANGUAGE)
         qt=QApplication([]);w=Window(start_workers=False);w.show();qt.processEvents()
         assert w.settings_button.menu() is None and w.source_summary.menu()
-        assert w.hide_source.text()=='不显示原文' and w.hide_translation.text()=='不显示译文'
+        assert w.hide_source.text()=='原文' and w.hide_translation.text()=='译文' and w.show_timestamp_box.text()=='时间戳'
         assert w.desktop.windowTitle()=='桌面字幕'
         from typography import render_captions
         from PySide6.QtWidgets import QTextBrowser

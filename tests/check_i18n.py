@@ -75,7 +75,7 @@ rendered=json.loads(output.stdout.strip().splitlines()[-1])
 pack=i18n.load_pack('en')
 assert rendered['language']=='en',rendered
 for field in ('start','settings','hide_source'):
-    assert rendered[field]==pack[{'start':'开始收音','settings':'设置','hide_source':'不显示原文'}[field]],rendered
+    assert rendered[field]==pack[{'start':'开始收音','settings':'设置','hide_source':'原文'}[field]],rendered
 summary['english_window']=rendered
 
 print(json.dumps(summary,ensure_ascii=False,indent=2))

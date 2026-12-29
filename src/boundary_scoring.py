@@ -10,10 +10,11 @@ import math
 import re
 
 from text_rules import (CLAUSE_STARTERS, CLOSERS, CONTINUATIONS, DEPENDENT,
-    END_MARKS, UNIT_RE, complete_text, independent_sentence_start,
-    is_cjk_char, is_cjk_text, is_strong_abbreviation, joins_continuation,
-    normalized, number_part, open_delimiters, plain, rule_language,
-    sentence_boundary, unit_count, UNITS)
+    END_MARKS, UNIT_RE, complete_text, incomplete_english_clause,
+    independent_sentence_start, is_cjk_char, is_cjk_text,
+    is_english_predicate_continuation, is_strong_abbreviation,
+    joins_continuation, normalized, number_part, open_delimiters, plain,
+    rule_language, sentence_boundary, unit_count, UNITS)
 
 STRONG_CLAUSE_MARKS = frozenset((';', ':', '；', '：', '—', '–'))
 SOFT_CLAUSE_MARKS = frozenset((',', '，', '、'))
@@ -33,10 +34,9 @@ class BoundaryProfile:
 
 
 PROFILES = {
-    'balanced': BoundaryProfile(16, 26, 4, 6, 36, 60, 0.75, -0.8),
-    'sentence': BoundaryProfile(22, 34, 6, 8, 48, 80, 0.95, -0.8),
-    'fast': BoundaryProfile(11, 18, 3, 5, 24, 42, 0.55, -0.8),
-    'record': BoundaryProfile(24, 40, 6, 10, 60, 100, 1.1, -0.8),
+    'fast': BoundaryProfile(11, 18, 3, 5, 24, 42, 0.65, -0.8),
+    'balanced': BoundaryProfile(16, 26, 4, 6, 36, 60, 0.85, -0.8),
+    'sentence': BoundaryProfile(22, 34, 6, 8, 48, 80, 1.05, -0.8),
 }
 
 
@@ -122,99 +122,6 @@ def align_words(words, hypothesis_words, max_shift=0.5):
     return matches
 
 
-def _rms(samples):
-    n = len(samples)
-    if not n:
-        return 0.0
-    if hasattr(samples, 'dtype'):
-        return float(math.sqrt(float((samples * samples).mean())))
-    return math.sqrt(sum(float(x) * float(x) for x in samples) / n)
-
-
-def _estimate_f0_autocorr(frame, sr):
-    """Lightweight pitch estimate (80-350 Hz) via normalized autocorrelation."""
-    n = len(frame)
-    min_lag = max(1, int(sr / 350))
-    max_lag = min(n // 2, int(sr / 80))
-    if max_lag <= min_lag:
-        return None
-    # Subsample by 2 for low CPU overhead (<100 us per long utterance check).
-    step = 2
-    sub = frame[::step]
-    if hasattr(sub, 'tolist'):
-        sub = sub.tolist()
-    s_min = max(1, min_lag // step)
-    s_max = min(len(sub) // 2, max_lag // step)
-    if s_max <= s_min:
-        return None
-    zero = sum(float(x) * float(x) for x in sub)
-    if zero < 1e-6 * len(sub):
-        return None
-    best_lag = 0
-    best_corr = 0.0
-    for lag in range(s_min, s_max + 1):
-        num = 0.0
-        for i in range(len(sub) - lag):
-            num += float(sub[i]) * float(sub[i + lag])
-        corr = num / zero
-        if corr > best_corr:
-            best_corr = corr
-            best_lag = lag
-    if best_corr < 0.42 or best_lag <= 0:
-        return None
-    return sr / (best_lag * step)
-
-
-def prosody_hint(audio, start_s, end_s, sr=16000):
-    """Return ``(energy_drop, pitch_fall)`` in ``[0, 1]`` near a candidate end.
-
-    Best-effort pure numeric cue from already-captured PCM; returns ``(0, 0)``
-    when audio is unavailable, short, or unvoiced. Never calls any ML model.
-    """
-    try:
-        total = len(audio)
-    except TypeError:
-        return 0.0, 0.0
-    if total < sr // 2 or end_s <= start_s:
-        return 0.0, 0.0
-    lo = max(0, min(total, int(start_s * sr)))
-    hi = max(lo, min(total, int(end_s * sr)))
-    if hi - lo < int(0.45 * sr):
-        return 0.0, 0.0
-    tail_len = min(int(0.18 * sr), (hi - lo) // 3)
-    head_len = min(int(0.60 * sr), hi - lo - tail_len)
-    if tail_len < int(0.06 * sr) or head_len < int(0.12 * sr):
-        return 0.0, 0.0
-    head = audio[hi - tail_len - head_len:hi - tail_len]
-    tail = audio[hi - tail_len:hi]
-    head_rms = _rms(head)
-    tail_rms = _rms(tail)
-    if not (math.isfinite(head_rms) and math.isfinite(tail_rms)) or head_rms < 1e-4:
-        return 0.0, 0.0
-    energy_drop = max(0.0, min(1.0, (head_rms - tail_rms) / head_rms))
-    # Compare median-ish representative pitch of two voiced frames.
-    frame_len = min(int(0.04 * sr), len(tail))
-    if frame_len < 160:
-        return energy_drop, 0.0
-    head_f0s = []
-    for offset in range(0, len(head) - frame_len + 1, max(frame_len, len(head) // 4)):
-        f0 = _estimate_f0_autocorr(head[offset:offset + frame_len], sr)
-        if f0 is not None:
-            head_f0s.append(f0)
-    tail_f0s = []
-    for offset in range(0, len(tail) - frame_len + 1, max(frame_len // 2, len(tail) // 3)):
-        f0 = _estimate_f0_autocorr(tail[offset:offset + frame_len], sr)
-        if f0 is not None:
-            tail_f0s.append(f0)
-    pitch_fall = 0.0
-    if head_f0s and tail_f0s:
-        h_med = sorted(head_f0s)[len(head_f0s) // 2]
-        t_med = sorted(tail_f0s)[len(tail_f0s) // 2]
-        if h_med > 0:
-            pitch_fall = max(0.0, min(1.0, (h_med - t_med) / h_med * 3.0))
-    return energy_drop, pitch_fall
-
-
 def _length_balance(left_units, right_units, total_units, prof, cjk):
     target = prof.cjk_target_units if cjk else prof.target_units
     min_u = prof.min_cjk_clause_units if cjk else prof.min_clause_units
@@ -224,7 +131,7 @@ def _length_balance(left_units, right_units, total_units, prof, cjk):
         return -0.75 * (max(2, min_u - 1) - right_units) / max(1, min_u)
     # Peak near target_units; gentle push as buffered speech grows beyond target.
     deviation = abs(left_units - target) / max(1, target)
-    bonus = 0.45 * max(0.0, 1.0 - deviation)
+    bonus = 0.50 * max(0.0, 1.0 - deviation)
     if total_units is not None and total_units > target * 1.4:
         if left_units >= target * 0.65:
             bonus += min(0.65, (total_units - target * 1.4) / max(1, target) * 0.4)
@@ -284,13 +191,23 @@ def score_boundary(left, right='', language='auto', mode='balanced',
             allow_dep = hard and guards == 'English' and bool(tokens) and plain(tokens[0]) in DEPENDENT
             if not allow_dep:
                 return BoundaryScore(float('-inf'), 'blocked', 'incomplete', {})
+        if not hard and guards == 'English':
+            no_comma = left_s.rstrip().rstrip(CLOSERS).rstrip(',，、').strip()
+            if no_comma and incomplete_english_clause(no_comma, 'English'):
+                return BoundaryScore(float('-inf'), 'blocked', 'incomplete_clause', {})
+            if right_s and is_english_predicate_continuation(right_s, 'English'):
+                return BoundaryScore(float('-inf'), 'blocked', 'predicate_continuation', {})
         if right_s and left_s.rstrip()[-2:-1].isdigit() and right_s[:1].isdigit():
             return BoundaryScore(float('-inf'), 'blocked', 'numeric_comma', {})
         kind = 'comma'
-        punct = 0.72
+        punct = 0.48
     else:
         if not complete_text(left_s, guards):
             return BoundaryScore(float('-inf'), 'blocked', 'incomplete', {})
+        if not hard and guards == 'English' and incomplete_english_clause(left_s, 'English'):
+            return BoundaryScore(float('-inf'), 'blocked', 'incomplete_clause', {})
+        if not hard and guards == 'English' and right_s and is_english_predicate_continuation(right_s, 'English'):
+            return BoundaryScore(float('-inf'), 'blocked', 'predicate_continuation', {})
         last_tok = left_s.split()[-1] if left_s.split() else ''
         if is_strong_abbreviation(last_tok):
             return BoundaryScore(float('-inf'), 'blocked', 'abbreviation', {})
@@ -304,9 +221,9 @@ def score_boundary(left, right='', language='auto', mode='balanced',
                 # relative pronouns ("of", "to", "that", "which").
                 first_plain = plain(first_tok)
                 coordinating = first_plain in {'and', 'but', 'or', 'so', 'yet', 'however', 'meanwhile', 'therefore'}
-                if not (coordinating and (hard or pause_s >= 0.20)):
+                if not (coordinating and (hard or pause_s >= 0.24)):
                     return BoundaryScore(float('-inf'), 'blocked', 'continuation', {})
-        kind = 'pause' if pause_s >= 0.16 else 'limit'
+        kind = 'pause' if pause_s >= 0.22 else 'limit'
         punct = 0.0
 
     p_score = pause_score(pause_s)
@@ -331,9 +248,14 @@ def score_boundary(left, right='', language='auto', mode='balanced',
             syntax -= 0.25
 
     balance = _length_balance(left_units, right_units, total_units, prof, cjk)
-    stability = (0.35 if agreed else 0.0) + (0.25 if stable_terminal else 0.0) + (0.2 if stable_context else 0.0)
+    # Word agreement means text stopped flipping, NOT that a sentence ended.
+    # Reserve stability bonuses for genuine sentence boundaries only.
+    stability = (
+        ((0.35 if agreed else 0.0) + (0.25 if stable_terminal else 0.0) + (0.2 if stable_context else 0.0))
+        if kind == 'sentence' else 0.0
+    )
     total = punct + p_score + prosody + syntax + balance + stability
-    reason = kind if kind in ('sentence', 'semicolon', 'comma') else ('pause' if pause_s >= 0.16 else 'limit')
+    reason = kind if kind in ('sentence', 'semicolon', 'comma') else ('pause' if pause_s >= 0.22 else 'limit')
     return BoundaryScore(
         total, kind, reason,
         {'punctuation': round(punct, 3), 'pause': round(p_score, 3),
@@ -425,8 +347,7 @@ def choose_clause_cut(text, language='auto', mode='balanced', pauses=None,
 
 
 def choose_word_boundary(words, language='auto', mode='balanced', pauses=None,
-                         energy_drop=0.0, pitch_fall=0.0, hard=False,
-                         min_units=None, max_units=None):
+                         hard=False, min_units=None, max_units=None):
     """Choose ``(count, kind)`` for a ``SentenceAssembler`` word buffer."""
     if len(words) < 2:
         return None
@@ -453,8 +374,6 @@ def choose_word_boundary(words, language='auto', mode='balanced', pauses=None,
         pause_s = best_pause_for_word(words[count - 1].stamp, words[count].stamp, pauses)
         result = score_boundary(
             left, right, guards, mode=mode, pause_s=pause_s,
-            energy_drop=energy_drop if pause_s >= 0.16 else 0.0,
-            pitch_fall=pitch_fall if pause_s >= 0.16 else 0.0,
             left_units=left_u, right_units=right_u, total_units=total_units,
             stable_terminal=words[count - 1].stable_terminal,
             stable_context=words[count - 1].stable_context,

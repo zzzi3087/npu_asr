@@ -6,13 +6,13 @@ from caption_visibility import caption_visibility,visible_caption_pair
 
 FONT_FIELDS={'ui_font','english_font','chinese_font','preview_font'}
 LIMITS={
-    'ui_size':(10,20,13),'preview_size':(12,72,24),'preview_height':(32,240,40),
-    'english_line':(1.,3.,1.35),'chinese_line':(1.,3.,1.35),'preview_line':(1.,3.,1.35),
-    'paragraph_gap':(0,100,25),'bilingual_gap':(0,60,7),'meta_gap':(0,40,6),
-    'padding_x':(0,80,4),'padding_y':(0,80,4),
+    'ui_size':(10,20,12),'preview_size':(12,72,15),'preview_height':(32,240,40),
+    'english_line':(1.,3.,1.0),'chinese_line':(1.,3.,1.0),'preview_line':(1.,3.,1.0),
+    'paragraph_gap':(0,100,10),'bilingual_gap':(0,60,2),'meta_gap':(0,40,1),
+    'padding_x':(0,80,4),'padding_y':(0,80,2),
     'english_letter':(-1.,10.,0.),'chinese_letter':(-1.,10.,0.),'preview_letter':(-1.,10.,0.),
     'ui_letter':(-.5,5.,0.),'english_word':(0.,20.,0.),'chinese_word':(0.,20.,0.),
-    'content_margin':(8,60,32),'layout_gap':(4,36,18),'control_padding':(4,16,8),
+    'content_margin':(8,60,16),'layout_gap':(4,36,8),'control_padding':(4,16,4),
 }
 
 
@@ -65,6 +65,7 @@ class CaptionFormatter:
         self.fonts={kind:make_font(self.t,kind,settings[kind+'_size']) for kind in ('english','chinese')}
         self.meta_font=make_font(self.t,'ui',max(10,self.t['ui_size']-2))
         self.show_source,self.show_translation=caption_visibility(settings)
+        self.show_timestamp=settings.get('show_timestamp',True) is not False
         self.show_pending_source=settings.get('show_pending_source') is True
         self.show_uncertain=settings.get('show_uncertain_marks') is True
 
@@ -85,15 +86,20 @@ class CaptionFormatter:
             count+=1
         source,translation=visible_caption_pair(row['en'],row['zh'],self.show_source,self.show_translation,status=row.get('status'),show_pending_source=self.show_pending_source)
         if not source and not translation:return 0
-        seconds=max(0,row['start_ms']//1000)
-        stamp=f'{seconds//60:02d}:{seconds%60:02d}'
-        if row.get('timing')=='approximate':stamp='≈ '+stamp
+        stamp=''
+        if self.show_timestamp:
+            seconds=max(0,row['start_ms']//1000)
+            stamp=f'{seconds//60:02d}:{seconds%60:02d}'
+            if row.get('timing')=='approximate':stamp='≈ '+stamp
         if row.get('provisional'):
-            stamp+=tr(' · 临时译文 · 等待确认') if (row['zh'] and self.show_translation) else tr(' · 临时字幕 · 等待确认')
-        block(stamp,self.colors['subtitle_meta'],self.meta_font,bottom=t['meta_gap'])
-        if row['uncertain'] and self.show_uncertain:
-            char=QTextCharFormat();char.setFont(self.meta_font);char.setForeground(QColor(self.colors['warning']))
-            cursor.insertText(tr(' · 边界待核'),char)
+            badge=tr('临时译文 · 等待确认') if (row['zh'] and self.show_translation) else tr('临时字幕 · 等待确认')
+            stamp=(stamp+' · '+badge) if stamp else badge
+        show_mark=bool(row['uncertain'] and self.show_uncertain)
+        if stamp or show_mark:
+            block(stamp,self.colors['subtitle_meta'],self.meta_font,bottom=t['meta_gap'])
+            if show_mark:
+                char=QTextCharFormat();char.setFont(self.meta_font);char.setForeground(QColor(self.colors['warning']))
+                cursor.insertText((tr(' · 边界待核') if stamp else tr('边界待核')),char)
         if source:block(source,self.colors['english'],self.fonts['english'],t['english_line'],
             t['bilingual_gap'] if translation else t['paragraph_gap'])
         if translation:block(translation,self.colors['chinese'],self.fonts['chinese'],t['chinese_line'],t['paragraph_gap'])

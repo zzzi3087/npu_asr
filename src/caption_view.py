@@ -179,7 +179,8 @@ class CaptionView(QTextBrowser):
     def _style_key(colors,settings):
         t=normalize_typography(settings.get('typography'))
         return (tuple(sorted(colors.items())),tuple(sorted(t.items())),
-            caption_visibility(settings),settings.get('show_pending_source') is True,settings.get('english_size'),settings.get('chinese_size'))
+            caption_visibility(settings),settings.get('show_timestamp',True) is not False,
+            settings.get('show_pending_source') is True,settings.get('english_size'),settings.get('chinese_size'))
 
     def _full_rebuild(self,rows,colors,settings):
         self.setUpdatesEnabled(False)

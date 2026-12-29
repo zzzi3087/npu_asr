@@ -81,4 +81,50 @@ dialog.reject(); dialog.deleteLater()
 
 print(json.dumps({'merge_planning': True, 'merge_and_backup': True, 'restore': True,
     'untouched_captions_preserved': True, 'uncertain_mark_switch': True}, ensure_ascii=False))
+
+# Full re-segmentation strips misleading existing punctuation and supports undo.
+from resegmentation import resegment_session_algorithm
+from npu_punctuator import resegment_session_with_npu
+noisy_rows = [
+    {'id': 'n1', 'en': 'So the reason we actually delayed the launch.', 'start_ms': 0, 'end_ms': 2500},
+    {'id': 'n2', 'en': 'is that the testing was not finished yet Next week we will revisit the schedule.', 'start_ms': 2600, 'end_ms': 6200},
+]
+algo_rows = resegment_session_algorithm(noisy_rows, language='English')
+assert len(algo_rows) == 2, algo_rows
+assert 'delayed the launch is that the testing' in algo_rows[0]['text'], algo_rows
+assert algo_rows[1]['text'].lower().startswith('next week'), algo_rows
+
+# Full NPU re-segmentation strips old bad periods and keeps abbreviations like Dr.
+class FakeFullPunct:
+    def _ensure_loaded(self): return True
+    def predict(self, words):
+        out = []
+        for w in words:
+            if w.lower() == 'yet':
+                out.append(('yet.', True))
+            elif w.lower() == 'schedule':
+                out.append(('schedule.', True))
+            else:
+                out.append((w, False))
+        return out
+npu_rows = resegment_session_with_npu(noisy_rows, FakeFullPunct(), language='English')
+assert npu_rows is not None and len(npu_rows) == 2, npu_rows
+assert npu_rows[0]['text'].endswith('yet.'), npu_rows
+assert npu_rows[1]['text'] == 'Next week we will revisit the schedule.', npu_rows
+
+# apply_full_resegment + undo restore roundtrip
+sid2 = history.create_session('Full resegment fixture', {'name': 'p', 'model': 'm'})
+f1 = history.add(sid2, noisy_rows[0]['en'], 0, 2500, 'done')
+f2 = history.add(sid2, noisy_rows[1]['en'], 2600, 6200, 'done')
+history.update(f1, 'done', '原译一')
+history.update(f2, 'done', '原译二')
+history.finish(sid2)
+assert history.apply_full_resegment(sid2, npu_rows, queued_status='queued')
+replaced = history.rows(sid2)
+assert len(replaced) == 2 and replaced[0]['en'].endswith('yet.') and replaced[0]['status'] == 'queued'
+bk = history.latest_backup(sid2)
+assert bk and history.restore_backup(sid2, bk['id'])
+restored2 = history.rows(sid2)
+assert [r['id'] for r in restored2] == [f1, f2] and restored2[0]['zh'] == '原译一'
+print(json.dumps({'full_resegment_algo': True, 'full_resegment_npu': True, 'full_restore': True}))
 history.close()

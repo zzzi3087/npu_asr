@@ -7,4 +7,4 @@ APP_DIR=Path(sys.executable).resolve().parent if FROZEN else Path(__file__).reso
 RESOURCE_DIR=Path(__file__).resolve().parent if FROZEN else APP_DIR/'resources'
 DATA=Path(os.environ.get('PARAKEET_DATA_DIR') or str(Path(os.environ.get('LOCALAPPDATA') or Path.home()/'.local/share')/'ParakeetNPUSubtitles'))
 MODEL_ROOT=Path(os.environ.get('PARAKEET_MODEL_ROOT') or str(DATA/'models'))
-VERSION='0.3.19'
+VERSION='1.0.0'

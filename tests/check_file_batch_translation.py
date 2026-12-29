@@ -335,9 +335,11 @@ assert focus_result['flags'] == []
 
 # Relevant configured glossary entries and approved prior translations are
 # read-only context; no definition is generated for absent terms.
+glossary_bias = default_domain_bias()
+glossary_bias['profiles'][0]['terms'] = ['customterm', 'unmentioned']
 glossary_rows = [row('g0', 1, 'Previous approved sentence.', zh='上一句已译。', status='done'),
-    row('g1', 2, 'Sample sentence.')]
-glossary_batch = plan_batches(glossary_rows, base_profile(), default_domain_bias())[0]['items']
+    row('g1', 2, 'The customterm metric appears here.')]
+glossary_batch = plan_batches(glossary_rows, base_profile(), glossary_bias)[0]['items']
 assert glossary_batch['glossary'] == []
 assert glossary_batch['prior'] == [{'id':'g0', 'translation':'上一句已译。'}]
 assert all('source' not in pair for pair in glossary_batch['prior'])

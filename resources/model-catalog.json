@@ -315,6 +315,34 @@
           "url": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3/resolve/541d1f99c6b0c3cd0b11a95167540bb8edefd82b/tokenizer.json"
         }
       ]
+    },
+    "punctuate-all-fp16": {
+      "name": "Punctuate-All FP16 (NPU)",
+      "directory": "punctuate-all-fp16-542ccb5c59daeb7f2fbd1d9fa2f14884bc103aa6",
+      "source": "onnx-community/punctuate-all-ONNX",
+      "revision": "542ccb5c59daeb7f2fbd1d9fa2f14884bc103aa6",
+      "license": "Apache-2.0",
+      "optional": true,
+      "files": [
+        {
+          "name": "config.json",
+          "size": 958,
+          "sha256": "2851948bddcee3cfe434bb803835f597f5574084d4555a709e62b2343ab80851",
+          "url": "https://huggingface.co/onnx-community/punctuate-all-ONNX/resolve/542ccb5c59daeb7f2fbd1d9fa2f14884bc103aa6/config.json"
+        },
+        {
+          "name": "tokenizer.json",
+          "size": 17082758,
+          "sha256": "f2c509a525eb51aebb33fb59c24ee923c1d4c1db23c3ae81fe05ccf354084f7b",
+          "url": "https://huggingface.co/kredor/punctuate-all/resolve/0fe37019de3f5e4fbd83289fd94e07fa588e47df/tokenizer.json"
+        },
+        {
+          "name": "model_fp16.onnx",
+          "size": 555239208,
+          "sha256": "0d984f69561c04435800f61eba88323fa18b40c27ee1371ca83cae262058d5a3",
+          "url": "https://huggingface.co/onnx-community/punctuate-all-ONNX/resolve/542ccb5c59daeb7f2fbd1d9fa2f14884bc103aa6/onnx/model_fp16.onnx"
+        }
+      ]
     }
   }
 }

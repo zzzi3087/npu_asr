@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 
 from boundary_scoring import (align_words, choose_clause_cut, pause_score,
-    prosody_hint, score_boundary)
+    score_boundary)
 from final_delivery import forced_delivery
 from resegmentation import can_merge, merge_groups, plan_resegment, split_long_row
 from segmentation import SentenceAssembler, TextAssembler, Word
@@ -86,14 +86,6 @@ def test_monotonic_word_alignment_for_repeats():
 def test_pause_curve_and_prosody_hint():
     assert pause_score(0.0) == 0.0
     assert 0.0 < pause_score(0.18) < pause_score(0.35) < pause_score(0.7) < pause_score(1.5)
-    # Synthetic voiced signal dropping in amplitude and pitch in the tail.
-    sr = 16000
-    head = [0.6 * math.sin(2 * math.pi * 220 * i / sr) for i in range(int(0.65 * sr))]
-    tail = [0.15 * math.sin(2 * math.pi * 140 * i / sr) for i in range(int(0.20 * sr))]
-    energy_drop, pitch_fall = prosody_hint(head + tail, 0.0, 0.85, sr=sr)
-    assert energy_drop > 0.5, (energy_drop, pitch_fall)
-    assert pitch_fall > 0.5, (energy_drop, pitch_fall)
-    assert prosody_hint([], 0.0, 1.0, sr=sr) == (0.0, 0.0)
 
 
 def test_boundary_scoring_and_clause_balance():

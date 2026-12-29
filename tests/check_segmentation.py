@@ -122,8 +122,15 @@ for cls in (streaming.Recognizer,qwen_streaming.QwenRecognizer):
     events=[];engine=Engine('The response is')
     r=cls(engine,lambda k,v:events.append((k,v)),quiet=True,final_delivery_enabled=False)
     feed(r,1.024,True);feed(r,1.,False);assert not texts(events)
-    engine.text='consistent with the prediction.'
-    feed(r,1.024,True);feed(r,1.,False)
+    if cls.__name__=='Recognizer':
+        # v0.3.20 keeps acoustic context across short incomplete pauses, so a
+        # real window decoder sees both halves in one continuous audio buffer.
+        assert r.active and r.size>0
+        engine.text='The response is consistent with the prediction.'
+        feed(r,1.024,True);feed(r,1.,False)
+    else:
+        engine.text='consistent with the prediction.'
+        feed(r,1.024,True);feed(r,1.,False)
     assert texts(events)==['The response is consistent with the prediction.'],texts(events)
 
 # Repeated words and last partial text survive stop, including a tiny activation.
@@ -156,11 +163,11 @@ def pause_commit(legacy,text,idle):
     return [event['boundary_reason'] for event in assembler.update([],hypothesis,4+idle,idle=idle)]
 unterminated='The detector measures many different particles during each experiment'
 terminated=unterminated+'.'
-assert pause_commit(False,unterminated,1.7)==[]
-assert pause_commit(False,unterminated,2.5)==['pause']
-assert pause_commit(False,terminated,1.7)==['pause']
-assert pause_commit(True,unterminated,1.7)==['pause']
-assert pause_commit(True,terminated,1.7)==['pause']
+assert pause_commit(False,unterminated,2.5)==[]
+assert pause_commit(False,unterminated,3.3)==['pause']
+assert pause_commit(False,terminated,2.1)==['pause']
+assert pause_commit(True,unterminated,2.1)==['pause']
+assert pause_commit(True,terminated,2.1)==['pause']
 
 start=time.perf_counter();s=SentenceAssembler();h=words('The measured value is')
 s.update(h,h,1)

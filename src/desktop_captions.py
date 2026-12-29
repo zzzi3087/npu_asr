@@ -279,8 +279,8 @@ class DesktopCaptions(QWidget):
         painter=QPainter(self)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
         if not self._image.isNull():
-            dirty=event.rect()
-            painter.drawImage(dirty,self._image,dirty)
+            painter.setClipRect(event.rect())
+            painter.drawImage(QPointF(0,0),self._image)
         else:
             painter.fillRect(event.rect(),Qt.GlobalColor.transparent)
 

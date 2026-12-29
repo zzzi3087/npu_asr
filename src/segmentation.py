@@ -4,23 +4,28 @@ import re
 import math
 from text_rules import (plain,normalized,terminal,number_part,complete_text,
     joins_continuation,sentence_spans,sentence_boundary,rule_language,join_text,
-    is_cjk_text,is_strong_abbreviation,unit_count,SENTENCE_END_ABBREVIATIONS,CLAUSE_STARTERS,CLOSERS)
+    incomplete_english_clause,is_cjk_text,is_strong_abbreviation,suspicious_terminal,
+    unit_count,SENTENCE_END_ABBREVIATIONS,CLAUSE_STARTERS,CLOSERS)
 from boundary_scoring import align_words,best_pause_for_word,choose_clause_cut,choose_word_boundary
 
 MODES={
-    'balanced':dict(endpoint=.64,idle=1.2,incomplete=2.4,unterminated=2.4,soft=8.,hard=26.,maximum=100),
-    'sentence':dict(endpoint=.8,idle=1.6,incomplete=3.2,unterminated=2.4,soft=12.,hard=34.,maximum=140),
-    'fast':dict(endpoint=.48,idle=.85,incomplete=1.8,unterminated=1.8,soft=5.,hard=20.,maximum=80),
-    # Record mode ignores latency: only real sentence ends and endpoints commit.
-    'record':dict(endpoint=1.6,idle=4.,incomplete=8.,unterminated=8.,soft=1e9,hard=1e9,maximum=60),
+    'fast':dict(endpoint=.48,idle=.85,incomplete=1.8,unterminated=1.8,incomplete_wait=2.2,soft=5.,hard=20.,maximum=80),
+    'balanced':dict(endpoint=.64,idle=1.2,incomplete=2.4,unterminated=2.4,incomplete_wait=3.4,soft=8.,hard=26.,maximum=100),
+    'sentence':dict(endpoint=1.1,idle=2.0,incomplete=3.8,unterminated=3.2,incomplete_wait=4.8,soft=16.,hard=42.,maximum=160),
 }
-_TEXT_SOFT_UNITS={'balanced':55,'sentence':72,'fast':36,'record':10**9}
-_TEXT_SOFT_CJK={'balanced':90,'sentence':120,'fast':60,'record':10**9}
-_TEXT_SOFT_CHARS={'balanced':340,'sentence':460,'fast':220,'record':10**9}
+_TEXT_SOFT_UNITS={'fast':36,'balanced':55,'sentence':80}
+_TEXT_SOFT_CJK={'fast':60,'balanced':90,'sentence':130}
+_TEXT_SOFT_CHARS={'fast':220,'balanced':340,'sentence':500}
+
+
+def normalize_segmentation(mode='balanced'):
+    """Map legacy ``record`` to ``sentence`` and unknown values to ``balanced``."""
+    if mode=='record':return 'sentence'
+    return mode if mode in MODES else 'balanced'
 
 
 def endpoint_samples(mode,quiet):
-    return int((MODES.get(mode,MODES['balanced'])['endpoint']+(.128 if quiet else 0))*16000)
+    return int((MODES[normalize_segmentation(mode)]['endpoint']+(.128 if quiet else 0))*16000)
 
 
 def confirmation_wait(value=3.):
@@ -55,22 +60,20 @@ class Word:
 
 class SentenceAssembler:
     def __init__(self,mode='balanced',language='English',max_wait=6.,soft_chunks=True,legacy=False):
-        self.mode_name=mode if mode in MODES else 'balanced'
+        self.mode_name=normalize_segmentation(mode)
         self.mode=MODES[self.mode_name]
         self.max_wait=confirmation_wait(max_wait)
         self.language=language
         self.soft_chunks=soft_chunks
         # Legacy keeps the pre-optimisation cuts available as a settings backup.
         self.legacy=bool(legacy)
-        self.record=self.mode_name=='record'
         self.words=[];self.hypothesis=Hypothesis();self.previous=Hypothesis()
-        self._hyp_positions=[];self._prosody=(0.,0.)
+        self._hyp_positions=[]
         self.next_check=float('inf');self._text='';self.scans=0
         self.sequence=0
 
     def update(self,new,hypothesis,now,uncertain=False,final=False,acoustic_end=False,idle=0.,pauses=(),ends=None,agreed_through=None,prosody=None):
         if not new and hypothesis is None and not final and now<self.next_check:return []
-        self._prosody=prosody if prosody is not None else (0.,0.)
         self.words.extend(Word(text,stamp,uncertain) for text,stamp in new)
         if hypothesis is not None:
             self.hypothesis=Hypothesis(hypothesis)
@@ -119,7 +122,11 @@ class SentenceAssembler:
             return self.mode['idle'] if complete_text(text,language) else self.mode['incomplete']
         words=text.split()
         marked=bool(words) and bool(terminal(words[-1],language=language))
-        return self.mode['idle'] if marked and complete_text(text,language) else self.mode['unterminated']
+        if marked and complete_text(text,language) and not suspicious_terminal(text,'',language):
+            return self.mode['idle']
+        if not self.legacy and language=='English' and incomplete_english_clause(text,'English'):
+            return self.mode.get('incomplete_wait',self.mode['unterminated'])
+        return self.mode['unterminated']
 
     def _hyp_index(self,index):
         if 0<=index<len(self._hyp_positions):return self._hyp_positions[index]
@@ -157,6 +164,9 @@ class SentenceAssembler:
             if not mark:continue
             prefix=' '.join(w.text for w in self.words[:index+1])
             if not sentence_boundary(prefix,right,language):continue
+            # Do not blindly trust a decoder-inserted period at a thinking pause
+            # when the clause is missing a main verb or followed by a continuation.
+            if not final and mark=='.' and suspicious_terminal(prefix,right,language):continue
             # In speech require agreement and right context. A genuine acoustic
             # endpoint can confirm a complete sentence in a single pass.
             # Stable following words also establish a boundary when the model
@@ -170,20 +180,11 @@ class SentenceAssembler:
             # A punctuation mark that never stabilised must not cut a sentence
             # on its own; legacy mode keeps the original unconditional timeout.
             stable=self.legacy or word.stable_terminal or word.agreed
-            if not self.record and stable and now-ended>=self.max_wait and unit_count(right)>=2:
+            if stable and now-ended>=self.max_wait and unit_count(right)>=2:
                 return index+1,'confirmation_timeout'
         if final:return len(self.words),'stop'
         wait=self.pause_wait(text,language)
         if idle>=wait:return len(self.words),'pause'
-        if self.record and len(self.words)>=self.mode['maximum']:
-            # Unpunctuated speech must not pile up into one enormous caption.
-            choice=choose_word_boundary(self.words,language,mode=self.mode_name,pauses=pauses,
-                energy_drop=self._prosody[0],pitch_fall=self._prosody[1],hard=True,
-                max_units=self.mode['maximum'])
-            if choice:return choice[0],'limit'
-            for count in range(self.mode['maximum'],3,-1):
-                if self.safe_cut(count,language):return count,'limit'
-            return self.mode['maximum'],'limit'
         age=now-self.words[0].stamp
         hard=age>=self.mode['hard'] or len(self.words)>=self.mode['maximum']
         # With reversible body captions, readability no longer requires saving
@@ -193,16 +194,14 @@ class SentenceAssembler:
         min_soft_units=20 if cjk else 14
         if not hard and (age<self.mode['soft'] or units<min_soft_units):return 0,''
         choice=choose_word_boundary(self.words,language,mode=self.mode_name,pauses=pauses,
-            energy_drop=self._prosody[0],pitch_fall=self._prosody[1],hard=False,
-            max_units=len(self.words)-1)
+            hard=False,max_units=len(self.words)-1)
         if choice:
             return choice[0],'limit' if not self.soft_chunks else 'clause'
         if hard:
             # Bounded fallback for pathological unpunctuated streams only.
             # Keep recent context and visibly mark an uncertain boundary.
             choice=choose_word_boundary(self.words,language,mode=self.mode_name,pauses=pauses,
-                energy_drop=self._prosody[0],pitch_fall=self._prosody[1],hard=True,
-                max_units=max(4,len(self.words)-4))
+                hard=True,max_units=max(4,len(self.words)-4))
             if choice:return choice[0],'limit'
             for count in range(len(self.words)-4,3,-1):
                 if self.safe_cut(count,language):
@@ -221,9 +220,8 @@ class TextAssembler:
     matching or deduplication; all display text and its original spacing survive.
     """
     def __init__(self,mode='balanced'):
-        self.mode_name=mode if mode in MODES else 'balanced'
+        self.mode_name=normalize_segmentation(mode)
         self.mode=MODES[self.mode_name];self.text='';self.start=0.;self.end=0.
-        self.record=self.mode_name=='record'
         self.language=None;self.next_check=float('inf')
         self.window_tail=False
         self.sequence=0
@@ -259,7 +257,7 @@ class TextAssembler:
         char_cap=_TEXT_SOFT_CHARS[self.mode_name]
         # Avoid dumping 2,400 chars into one unreadable caption: prefer natural
         # clause boundaries once the buffer grows well beyond a normal sentence.
-        while self.text and not self.record:
+        while self.text:
             units=unit_count(self.text)
             if units<soft_cap and len(self.text)<char_cap:break
             choice=choose_clause_cut(self.text,language,mode=self.mode_name,hard=False,
@@ -305,7 +303,7 @@ class TextAssembler:
             self.window_tail=bool(self.text) and window_limit
         if self.text:
             wait=self.mode['idle'] if complete_text(self.text,self.language) else self.mode['incomplete']
-            hard_limit=600 if self.record else 2400
+            hard_limit=2400
             if final or idle>=wait:
                 output.append(self.event(self.text,self.start,self.end,'stop' if final else 'pause'))
                 self.text=''

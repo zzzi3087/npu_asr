@@ -70,5 +70,21 @@ try:
     results['temporary_network_error_retried']=True
     clone=fixture('clone');calls=len(requests);manager.ensure_model('clone')
     assert clone.read_bytes()==payload and len(requests)==calls;results['shared_assets_reused']=True
+    # Verified models must still load when MODEL_ROOT/.locks is read-only.
+    orig_flock=manager.FileLock
+    class ReadOnlyLocks:
+        def __init__(self,path):
+            if str(base/'models'/'.locks') in str(path):raise PermissionError('read-only locks')
+            self._inner=orig_flock(path)
+        def acquire(self,*a,**kw):return self._inner.acquire(*a,**kw)
+        def release(self,*a,**kw):return self._inner.release(*a,**kw)
+        def __enter__(self):return self._inner.__enter__()
+        def __exit__(self,*a):return self._inner.__exit__(*a)
+    manager.FileLock=ReadOnlyLocks
+    try:
+        manager.ensure_model('clone')
+        results['readonly_model_locks_fallback']=True
+    finally:
+        manager.FileLock=orig_flock
     print(json.dumps(results,indent=2))
 finally:server.shutdown();server.server_close()

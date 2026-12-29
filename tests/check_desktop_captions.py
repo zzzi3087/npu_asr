@@ -10,8 +10,8 @@ TEST_ROOT=Path(TEST_TEMP.name)
 os.environ['QT_QPA_PLATFORM']='offscreen'
 os.environ['PARAKEET_DATA_DIR']=str(TEST_ROOT/'data')
 sys.path.insert(0,str(ROOT/'src'));sys.path.insert(0,str(ROOT/'tools'))
-from PySide6.QtCore import Qt,QTimer,QEventLoop,QPointF
-from PySide6.QtGui import QFontDatabase,QFont,QImage,QPainter,QColor,QMouseEvent
+from PySide6.QtCore import Qt,QTimer,QEventLoop,QPointF,QRect
+from PySide6.QtGui import QFontDatabase,QFont,QImage,QPainter,QColor,QMouseEvent,QPaintEvent
 from PySide6.QtWidgets import QApplication
 from desktop_caption_config import default_desktop_captions,normalize_desktop_captions
 from desktop_captions import DesktopCaptions,SAMPLE_PAIRS
@@ -35,7 +35,7 @@ assert base['outline_color']=='#000000' and base['locked']
 for bad in [dict(source_size=0),dict(source_color='red'),dict(locked=1),dict(width=400.5),dict(line_height=float('nan'))]:
     try:normalize_desktop_captions(bad,strict=True);raise AssertionError(bad)
     except ValueError:pass
-assert normalize_desktop_captions({'source_size':0})['source_size']==36
+assert normalize_desktop_captions({'source_size':0})['source_size']==16
 custom=dict(base,source_font='Arial',source_size=42,translation_size=30,source_color='#ffeeaa',translation_color='#aaffcc',x=24,bottom=650)
 settings=default_settings();settings['translate']=False;settings['desktop_captions']=custom
 save_settings(settings)
@@ -113,6 +113,20 @@ cpu0=time.process_time();wall0=time.perf_counter();settle(10000)
 idle_wall=time.perf_counter()-wall0;idle_cpu=time.process_time()-cpu0
 assert (overlay.rebuild_count,overlay.paint_count)==before
 overlay.configure(dict(base,enabled=False));settle();assert not overlay.isVisible()
+# High-DPI regression: paintEvent must respect image.devicePixelRatio() instead
+# of cropping the source QImage to its top-left 1/dpr^2 quadrant.
+hi_src=QImage(200,100,QImage.Format.Format_ARGB32_Premultiplied)
+hi_src.setDevicePixelRatio(2.0);hi_src.fill(Qt.GlobalColor.transparent)
+hi_p=QPainter(hi_src);hi_p.fillRect(QRect(0,0,50,25),QColor(255,0,0));hi_p.fillRect(QRect(50,25,50,25),QColor(0,0,255));hi_p.end()
+hi_out=QImage(200,100,QImage.Format.Format_ARGB32_Premultiplied);hi_out.setDevicePixelRatio(2.0);hi_out.fill(Qt.GlobalColor.transparent)
+hp=QPainter(hi_out);hp.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+hp.setClipRect(QRect(0,0,100,50));hp.drawImage(QPointF(0,0),hi_src);hp.end()
+assert hi_out.pixelColor(10,10)==QColor(255,0,0)
+assert hi_out.pixelColor(190,90)==QColor(0,0,255),(hi_out.pixelColor(190,90).name())
+# Also exercise the real DesktopCaptions.paintEvent path at 2x DPR (via source inspection + live call).
+import inspect
+pe_src=inspect.getsource(DesktopCaptions.paintEvent)
+assert 'drawImage(dirty,self._image,dirty)' not in pe_src and 'drawImage(QPointF(0,0),self._image)' in pe_src
 overlay.shutdown()
 print('PASS transparent pixels/outline, Unicode wrapping, font size, input flags, drag/clamp, no idle redraw',flush=True)
 

@@ -1,5 +1,5 @@
 """Speech language IDs accepted by Qwen3-ASR; translation uses explicit names."""
-LANGUAGES=[('auto','自动识别','Automatic'),('Chinese','中文普通话','Chinese'),('English','英语','English'),
+LANGUAGES=[('auto','自动识别','Automatic'),('Chinese','中文(普通话)','Chinese'),('English','英语','English'),
     ('Cantonese','粤语','Cantonese'),('Japanese','日语','Japanese'),('Korean','韩语','Korean'),
     ('German','德语','German'),('French','法语','French'),('Spanish','西班牙语','Spanish'),
     ('Portuguese','葡萄牙语','Portuguese'),('Italian','意大利语','Italian'),('Russian','俄语','Russian'),

@@ -54,11 +54,11 @@ def final_delivery_words(value=35):
 
 
 def default_settings():
-    return {'version': 3, 'main_layout_version':2, 'ui_language':'zh', 'legacy_segmentation': False, 'show_uncertain_marks': False, 'selected_profile': 'deepseek', 'translate': True, 'file_translate_default': True,
-        'show_source':True,'show_translation':True,'show_pending_source':False,'progressive_translation':True,'progressive_translation_limit':2,'progressive_translation_interval':1.,
+    return {'version': 3, 'main_layout_version':4, 'ui_language':'zh', 'legacy_segmentation': False, 'show_uncertain_marks': False, 'selected_profile': 'deepseek', 'translate': True, 'file_translate_default': True,
+        'show_source':True,'show_translation':True,'show_timestamp':True,'show_pending_source':False,'progressive_translation':True,'progressive_translation_limit':2,'progressive_translation_interval':1.,
         'close_to_tray':True,'minimize_to_tray':True,
         'asr_model':'parakeet','source_language':'auto','target_language':'简体中文','agc':dict(DEFAULT_AGC),'feature_backend':'numpy','domain_bias':default_domain_bias(),'desktop_captions':default_desktop_captions(),
-        'english_size': 24, 'chinese_size': 22, 'opacity': 100, 'topmost': False,
+        'english_size': 17, 'chinese_size': 16, 'opacity': 100, 'topmost': False,
         'quiet': True, 'interval': 1.5, 'segmentation': 'balanced', 'confirmation_wait':3.,
         'final_delivery_enabled':True,'final_delivery_wait':6.,'final_delivery_words':35,'colors':dict(DEFAULT_COLORS),
         'theme':normalize_theme(), 'saved_themes':[], 'typography':default_typography(), 'microphone_name': '', 'audio_source':normalize_audio_source(), 'profiles': [
@@ -104,6 +104,40 @@ def load_settings(directory=DATA):
     if saved and saved.get('main_layout_version',1)<2:
         defaults['typography']['preview_height']=min(40,defaults['typography']['preview_height'])
         defaults['main_layout_version']=2
+    if saved and saved.get('main_layout_version',1)<3:
+        # One-time compact UI migration: replace only untouched legacy defaults.
+        if defaults.get('english_size')==24:defaults['english_size']=17
+        if defaults.get('chinese_size')==22:defaults['chinese_size']=16
+        typo=defaults['typography']
+        for k,old_v,new_v in (
+            ('ui_size',13,12),('preview_size',24,15),
+            ('english_line',1.35,1.0),('chinese_line',1.35,1.0),('preview_line',1.35,1.0),
+            ('paragraph_gap',25,10),('bilingual_gap',7,2),('meta_gap',6,1),
+            ('padding_y',4,2),('content_margin',32,16),('layout_gap',18,8),('control_padding',8,4),
+        ):
+            if typo.get(k)==old_v:typo[k]=new_v
+        dc=normalize_desktop_captions(defaults.get('desktop_captions'))
+        for k,old_v,new_v in (
+            ('source_size',36,16),('translation_size',32,16),('preview_size',28,16),
+            ('sentence_gap',14,8),('bilingual_gap',6,2),('preview_gap',14,8),
+            ('line_height',1.15,1.0),('outline_width',2.5,2.0),
+        ):
+            if dc.get(k)==old_v:dc[k]=new_v
+        defaults['desktop_captions']=dc
+        defaults['main_layout_version']=3
+    if saved and saved.get('main_layout_version',1)<4:
+        # v1.0.0: 1.00 line height everywhere & 16px desktop captions.
+        typo=defaults['typography']
+        for k in ('english_line','chinese_line','preview_line'):
+            if typo.get(k) in (1.2,1.35):typo[k]=1.0
+        dc=normalize_desktop_captions(defaults.get('desktop_captions'))
+        for k,old_vals in (
+            ('source_size',(26,36)),('translation_size',(22,32)),('preview_size',(20,28)),
+        ):
+            if dc.get(k) in old_vals:dc[k]=16
+        if dc.get('line_height') in (1.12,1.15):dc['line_height']=1.0
+        defaults['desktop_captions']=dc
+        defaults['main_layout_version']=4
     defaults['agc']=normalize_agc(defaults.get('agc'))
     model=defaults.get('asr_model','parakeet');language=defaults.get('source_language','auto')
     if not supported_language(model,language):language=source_language_for_model(model,language)
@@ -112,6 +146,7 @@ def load_settings(directory=DATA):
     defaults['desktop_captions']=normalize_desktop_captions(defaults.get('desktop_captions'))
     defaults['audio_source']=normalize_audio_source(saved.get('audio_source'),legacy=defaults.get('microphone_name',''))
     defaults['show_source'],defaults['show_translation']=caption_visibility(defaults)
+    if type(defaults['show_timestamp']) is not bool:defaults['show_timestamp']=True
     if type(defaults['show_pending_source']) is not bool:defaults['show_pending_source']=False
     for key in ('close_to_tray','minimize_to_tray','progressive_translation','file_translate_default'):
         if type(defaults[key]) is not bool:defaults[key]=True
@@ -123,6 +158,8 @@ def load_settings(directory=DATA):
     if saved.get('final_delivery_wait')==4.:defaults['final_delivery_wait']=6.
     defaults['final_delivery_wait']=final_delivery_wait(defaults.get('final_delivery_wait'))
     defaults['final_delivery_words']=final_delivery_words(defaults.get('final_delivery_words'))
+    if defaults.get('segmentation')=='record':defaults['segmentation']='sentence'
+    if defaults.get('segmentation') not in ('fast','balanced','sentence'):defaults['segmentation']='balanced'
     reasoning_modes=('auto','off','low','medium','high','max')
     for profile in defaults.get('profiles',[]):
         if not isinstance(profile,dict):continue
@@ -227,6 +264,8 @@ class History:
             if name not in columns:self.db.execute(f"ALTER TABLE segments ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
         for name,default in [('asr_model','parakeet'),('source_language','English'),('target_language','简体中文'),('timing','word')]:
             if name not in columns:self.db.execute(f"ALTER TABLE segments ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
+        if 'revision' not in columns:
+            self.db.execute('ALTER TABLE segments ADD COLUMN revision INTEGER NOT NULL DEFAULT 0')
         # Interrupted work remains visible and can be retried explicitly.
         if recover:
             with self.db:
@@ -280,6 +319,106 @@ class History:
     def update(self, ident, status, zh='', error=''):
         with self.db:
             self.db.execute('UPDATE segments SET status=?,zh=?,error=? WHERE id=?', (status,zh,error,ident))
+
+    def apply_tail_revision(self, sid, action, queued_status='queued'):
+        """Atomically apply a bounded tail ``merge`` or ``shift`` edit.
+
+        Increments ``revision`` on every modified row so stale in-flight
+        translations carrying an older ``::r<N>`` correlation tag are ignored.
+        Returns list of ``(row_id, new_revision)`` updated rows, or ``[]``.
+        """
+        if not action:
+            return []
+        row_ids = action.get('row_ids') or []
+        kind = action.get('kind')
+        if not all(row_ids):
+            return []
+        if kind == 'replace':
+            if len(row_ids) < 2:
+                return []
+        elif len(row_ids) != 2:
+            return []
+        left_id, right_id = row_ids[0], row_ids[1]
+        updated = []
+        with self.db:
+            if kind in ('merge', 'shift'):
+                left = self.db.execute('SELECT * FROM segments WHERE id=? AND session_id=?', (left_id, sid)).fetchone()
+                right = self.db.execute('SELECT * FROM segments WHERE id=? AND session_id=?', (right_id, sid)).fetchone()
+                if not left or not right:
+                    return []
+            if kind == 'merge':
+                new_text = action['new_texts'][0]
+                start_ms, end_ms = action['timings'][0]
+                new_rev = max(int(left['revision'] or 0), int(right['revision'] or 0)) + 1
+                self.db.execute(
+                    'UPDATE segments SET en=?,start_ms=?,end_ms=?,zh=?,status=?,error=?,uncertain=?,revision=? WHERE id=?',
+                    (new_text, start_ms, max(start_ms + 1, end_ms), '', queued_status, '',
+                     int(bool(action['uncertain'][0])), new_rev, left_id)
+                )
+                self.db.execute('DELETE FROM segments WHERE id=?', (right_id,))
+                updated.append((left_id, new_rev))
+            elif action['kind'] == 'shift':
+                left_text, right_text = action['new_texts']
+                (l_start, l_end), (r_start, r_end) = action['timings']
+                l_rev = int(left['revision'] or 0) + 1
+                r_rev = int(right['revision'] or 0) + 1
+                self.db.execute(
+                    'UPDATE segments SET en=?,start_ms=?,end_ms=?,zh=?,status=?,error=?,uncertain=?,revision=? WHERE id=?',
+                    (left_text, l_start, max(l_start + 1, l_end), '', queued_status, '',
+                     int(bool(action['uncertain'][0])), l_rev, left_id)
+                )
+                self.db.execute(
+                    'UPDATE segments SET en=?,start_ms=?,end_ms=?,zh=?,status=?,error=?,uncertain=?,revision=? WHERE id=?',
+                    (right_text, r_start, max(r_start + 1, r_end), '', queued_status, '',
+                     int(bool(action['uncertain'][1])), r_rev, right_id)
+                )
+                updated.extend([(left_id, l_rev), (right_id, r_rev)])
+            elif action['kind'] == 'replace':
+                # Atomic multi-row replacement preserving session seq uniqueness.
+                new_texts = action['new_texts']
+                timings = action['timings']
+                uncertains = action['uncertain']
+                placeholders = ','.join('?' for _ in row_ids)
+                old_rows = [dict(r) for r in self.db.execute(
+                    f'SELECT * FROM segments WHERE session_id=? AND id IN ({placeholders}) ORDER BY seq',
+                    [sid, *row_ids])]
+                if len(old_rows) != len(row_ids):
+                    return []
+                template = old_rows[0]
+                base_rev = max(int(r.get('revision') or 0) for r in old_rows) + 1
+                self.db.execute('UPDATE segments SET seq = -seq - 1 WHERE session_id=?', (sid,))
+                keep_rows = [dict(r) for r in self.db.execute(
+                    'SELECT * FROM segments WHERE session_id=? ORDER BY -seq', (sid,))]
+                old_id_set = set(row_ids)
+                seq = 1
+                inserted = False
+                for row in keep_rows:
+                    if row['id'] in old_id_set:
+                        if not inserted:
+                            inserted = True
+                            for idx, (nt, (sm, em), unc) in enumerate(zip(new_texts, timings, uncertains)):
+                                if idx < len(old_rows):
+                                    rid = old_rows[idx]['id']
+                                    self.db.execute(
+                                        'UPDATE segments SET seq=?,en=?,start_ms=?,end_ms=?,zh=?,status=?,error=?,uncertain=?,revision=? WHERE id=?',
+                                        (seq, nt, sm, max(sm + 1, em), '', queued_status, '', int(bool(unc)), base_rev, rid))
+                                    updated.append((rid, base_rev))
+                                else:
+                                    rid = uuid.uuid4().hex
+                                    self.db.execute(
+                                        'INSERT INTO segments (id,session_id,seq,created_at,start_ms,end_ms,en,zh,status,error,uncertain,provider,model,asr_model,source_language,target_language,timing,revision) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                                        (rid, sid, seq, template['created_at'], sm, max(sm + 1, em), nt, '', queued_status, '',
+                                         int(bool(unc)), template.get('provider', ''), template.get('model', ''),
+                                         template.get('asr_model', 'parakeet'), template.get('source_language', 'English'),
+                                         template.get('target_language', '简体中文'), 'approximate', base_rev))
+                                    updated.append((rid, base_rev))
+                                seq += 1
+                            for extra in old_rows[len(new_texts):]:
+                                self.db.execute('DELETE FROM segments WHERE id=?', (extra['id'],))
+                        continue
+                    self.db.execute('UPDATE segments SET seq=? WHERE id=?', (seq, row['id']))
+                    seq += 1
+        return updated
 
     def apply_merges(self,sid,groups):
         """Replace each merged group with its first row and keep a backup."""
@@ -364,6 +503,31 @@ class History:
                     (uuid.uuid4().hex,sid,utc_now(),json.dumps(backup,ensure_ascii=False)))
         return backup
 
+    def apply_full_resegment(self,sid,new_rows,queued_status='queued'):
+        """Atomically replace all rows of a session with full re-segmented rows, preserving an undo backup."""
+        if not new_rows:return []
+        with self.db:
+            originals=[dict(row) for row in self.db.execute(
+                'SELECT * FROM segments WHERE session_id=? ORDER BY seq',(sid,))]
+            if not originals:return []
+            template=originals[0]
+            backup=[{'kind':'full','rows':originals}]
+            self.db.execute('DELETE FROM segments WHERE session_id=?',(sid,))
+            for seq,part in enumerate(new_rows,1):
+                rid=uuid.uuid4().hex
+                s_ms=int(part.get('start_ms',0))
+                e_ms=max(s_ms+1,int(part.get('end_ms',s_ms+500)))
+                self.db.execute(
+                    'INSERT INTO segments (id,session_id,seq,created_at,start_ms,end_ms,en,zh,status,error,uncertain,provider,model,asr_model,source_language,target_language,timing,revision) '
+                    'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                    (rid,sid,seq,template['created_at'],s_ms,e_ms,part['text'],'',queued_status,'',
+                     int(bool(part.get('uncertain'))),template.get('provider',''),template.get('model',''),
+                     template.get('asr_model','parakeet'),template.get('source_language','English'),
+                     template.get('target_language','简体中文'),part.get('timing','approximate'),1))
+            self.db.execute('INSERT INTO segment_backups (id,session_id,created_at,payload) VALUES (?,?,?,?)',
+                (uuid.uuid4().hex,sid,utc_now(),json.dumps(backup,ensure_ascii=False)))
+        return backup
+
     def latest_backup(self,sid):
         row=self.db.execute('SELECT * FROM segment_backups WHERE session_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1',(sid,)).fetchone()
         return dict(row) if row else None
@@ -374,6 +538,15 @@ class History:
         if not row:return False
         entries=json.loads(row['payload'])
         with self.db:
+            full_entry=next((e for e in entries if isinstance(e,dict) and e.get('kind')=='full'),None)
+            if full_entry is not None:
+                self.db.execute('DELETE FROM segments WHERE session_id=?',(sid,))
+                for original in full_entry['rows']:
+                    columns=list(original)
+                    self.db.execute(f"INSERT INTO segments ({','.join(columns)}) VALUES ({','.join('?'*len(columns))})",
+                        [original[column] for column in columns])
+                self.db.execute('DELETE FROM segment_backups WHERE id=?',(backup_id,))
+                return True
             has_split=any(isinstance(entry,dict) and entry.get('kind')=='split' for entry in entries)
             if has_split:
                 self.db.execute('UPDATE segments SET seq = -seq - 1 WHERE session_id=?',(sid,))

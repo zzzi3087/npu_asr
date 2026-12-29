@@ -127,71 +127,72 @@ def normalize_colors(values=None):
 
 
 STYLE_TEMPLATE='''
-QWidget {background:@window_bg; color:@text; font-family:"Microsoft YaHei UI"; font-size:13px;}
+QWidget {background:@window_bg; color:@text; font-family:"Microsoft YaHei UI"; font-size:12px;}
 QFrame#sidebar {background:@sidebar_bg; border-right:1px solid @border;}
 QFrame#sidebar QWidget {background:transparent;}
-QLabel#brand {font-size:20px; font-weight:800; letter-spacing:2px; color:@heading;}
-QLabel#muted {color:@muted; font-size:12px;}
-QLabel#sectionHeading {font-size:17px; font-weight:600; color:@heading;}
-QLabel#dialogHeading {font-size:23px; font-weight:700; padding-bottom:10px;}
-QLabel#heading {font-size:30px; font-weight:700; color:@heading;}
-QLabel#badge {color:@success; background:@accent_bg; border:1px solid @border_hover; border-radius:10px; padding:4px 10px; font-size:11px;}
+QLabel#brand {font-size:16px; font-weight:800; letter-spacing:1px; color:@heading;}
+QLabel#muted {color:@muted; font-size:11px;}
+QLabel#sectionHeading {font-size:14px; font-weight:600; color:@heading;}
+QLabel#dialogHeading {font-size:17px; font-weight:700; padding-bottom:4px;}
+QLabel#heading {font-size:20px; font-weight:700; color:@heading;}
+QLabel#badge {color:@success; background:@accent_bg; border:1px solid @border_hover; border-radius:8px; padding:2px 8px; font-size:11px;}
 QLabel#eyebrow {color:@accent; font-size:11px; font-weight:600; letter-spacing:1px;}
-QPushButton,QToolButton {background:@button_bg; border:1px solid @border; border-radius:8px; padding:9px 13px; color:@text;}
+QPushButton,QToolButton {background:@button_bg; border:1px solid @border; border-radius:6px; padding:4px 10px; color:@text;}
 QPushButton:hover,QToolButton:hover {background:@hover_bg; border-color:@border_hover;}
 QPushButton:disabled,QToolButton:disabled {color:@disabled_text; background:@disabled_bg; border-color:@border;}
 QPushButton#primary {background:@accent; color:@accent_text; border-color:@accent; font-weight:700;}
 QPushButton#primary:hover {background:@accent_hover;}
 QPushButton#primary:disabled {background:@disabled_bg; color:@disabled_text; border-color:@border;}
-QPushButton#quietButton {background:transparent; border:0; color:@muted; padding:5px;}
+QPushButton#quietButton {background:transparent; border:0; color:@muted; padding:2px 5px;}
 QPushButton#quietButton:hover {color:@accent;}
-QLineEdit,QComboBox,QSpinBox,QDoubleSpinBox,QPlainTextEdit {background:@input_bg; border:1px solid @border; border-radius:7px; padding:8px; selection-background-color:@selected_bg; selection-color:@selected_text;}
+QLineEdit,QComboBox,QSpinBox,QDoubleSpinBox,QPlainTextEdit {background:@input_bg; border:1px solid @border; border-radius:6px; padding:8px; selection-background-color:@selected_bg; selection-color:@selected_text;}
+QComboBox QLineEdit {padding:0 2px; border:0; background:transparent;}
 QLineEdit:focus,QComboBox:focus,QSpinBox:focus,QDoubleSpinBox:focus,QPlainTextEdit:focus {border-color:@accent;}
 QAbstractItemView {background:@input_bg; color:@text; selection-background-color:@selected_bg; selection-color:@selected_text;}
-QListWidget {background:transparent; border:0; outline:0; padding:2px;}
-QListWidget::item {padding:13px 11px; border-radius:8px; margin:3px 0; color:@muted;}
+QListWidget {background:transparent; border:0; outline:0; padding:1px;}
+QListWidget::item {padding:6px 9px; border-radius:6px; margin:1px 0; color:@muted;}
 QListWidget::item:selected {background:@selected_bg; color:@selected_text; border-left:3px solid @accent;}
 QListWidget::item:hover {background:@hover_bg;}
-QListWidget#settingsNavigation::item {padding:7px 10px; margin:1px 0;}
-QListWidget#historyList::item {padding:0; margin:3px 0;}
+QListWidget#settingsNavigation::item {padding:5px 8px; margin:1px 0;}
+QListWidget#historyList::item {padding:0; margin:1px 0;}
 QFrame#historyRow {background:transparent; border:0;}
 QFrame#historyRow QLabel {background:transparent;}
 QLabel#historyTitle {color:@text;}
-QLabel#historyDetail {color:@muted; font-size:11px;}
+QLabel#historyDetail {color:@muted; font-size:10px;}
 QFrame#historyRow[selected="true"] QLabel {color:@selected_text;}
 QToolButton#historyMenu {background:transparent; border:0; padding:0; font-weight:700;}
 QToolButton#historyMenu:hover {background:@hover_bg; color:@accent;}
-QWidget#headerControls QToolButton {padding:5px 9px;}
-QWidget#workspaceHeader QPushButton#primary {padding:6px 12px;}
+QWidget#headerControls QToolButton {padding:3px 8px;}
+QWidget#workspaceHeader QPushButton#primary {padding:4px 10px;}
 QFrame#workspaceFooter {background:transparent; border:0;}
 QFrame#workspaceFooter QLabel {background:transparent; font-size:11px; padding:0;}
 QTextBrowser {background:@subtitle_bg; border:0; padding:0; selection-background-color:@selected_bg; selection-color:@selected_text;}
-QFrame#toolbar {background:@panel_bg; border:1px solid @border; border-radius:11px;}
-QFrame#preview {background:@preview_bg; border:1px solid @border; border-radius:12px;}
+QFrame#toolbar {background:@panel_bg; border:1px solid @border; border-radius:9px;}
+QFrame#preview {background:@preview_bg; border:1px solid @border; border-radius:8px;}
 QFrame#preview QLabel {background:transparent;}
 QProgressBar {border:0; background:@track; border-radius:2px;}
 QProgressBar::chunk {background:@accent; border-radius:2px;}
-QCheckBox {spacing:7px; background:transparent; color:@text;}
-QCheckBox::indicator {width:14px; height:14px; border:1px solid @border_hover; border-radius:3px; background:@input_bg;}
+QCheckBox {spacing:5px; background:transparent; color:@text;}
+QCheckBox::indicator {width:13px; height:13px; border:1px solid @border_hover; border-radius:3px; background:@input_bg;}
 QCheckBox::indicator:checked {background:@accent; border-color:@accent;}
 QCheckBox:disabled {color:@disabled_text;}
-QTabWidget::pane {border:1px solid @border; border-radius:9px;}
-QTabBar::tab {background:@panel_bg; color:@muted; padding:10px 13px; border-bottom:2px solid transparent;}
+QTabWidget::pane {border:1px solid @border; border-radius:7px;}
+QTabBar::tab {background:@panel_bg; color:@muted; padding:6px 11px; border-bottom:2px solid transparent;}
 QTabBar::tab:selected {color:@accent; border-bottom-color:@accent;}
-QMenu {background:@menu_bg; border:1px solid @border; padding:7px;}
-QMenu::item {padding:9px 25px 9px 12px; border-radius:5px; color:@text;}
+QMenu {background:@menu_bg; border:1px solid @border; padding:4px;}
+QMenu::item {padding:5px 18px 5px 10px; border-radius:4px; color:@text;}
 QMenu::item:selected {background:@selected_bg; color:@selected_text;}
-QMenu::separator {height:1px; background:@border; margin:4px;}
-QScrollBar:vertical {background:transparent; width:7px; margin:0;}
-QScrollBar::handle:vertical {background:@scrollbar; min-height:28px; border-radius:3px;}
+QMenu::separator {height:1px; background:@border; margin:3px;}
+QScrollBar:vertical {background:transparent; width:6px; margin:0;}
+QScrollBar::handle:vertical {background:@scrollbar; min-height:24px; border-radius:3px;}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
 QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:none;}
-QScrollBar:horizontal {background:transparent; height:7px;}
-QScrollBar::handle:horizontal {background:@scrollbar; min-width:28px; border-radius:3px;}
+QScrollBar:horizontal {background:transparent; height:6px;}
+QScrollBar::handle:horizontal {background:@scrollbar; min-width:24px; border-radius:3px;}
 QSplitter::handle {background:@border; width:1px;}
-QToolTip {background:@tooltip_bg; color:@tooltip_text; border:1px solid @border; padding:6px;}
+QToolTip {background:@tooltip_bg; color:@tooltip_text; border:1px solid @border; padding:4px;}
 QScrollArea#colorScroll {border:0; background:transparent;}
-QFrame#themeSample {background:@subtitle_bg; border:1px solid @border; border-radius:8px;}
+QFrame#themeSample {background:@subtitle_bg; border:1px solid @border; border-radius:6px;}
 QFrame#themeSample QLabel {background:transparent;}
 QLabel#colorValidation {color:@warning;}
 '''
@@ -202,7 +203,7 @@ def stylesheet(colors=None,typography=None):
     t=normalize_typography(typography)
     style=re.sub(r'@(\w+)',lambda match:colors[match[1]],STYLE_TEMPLATE)
     style=style.replace('font-family:"Microsoft YaHei UI";',f'font-family:"{t["ui_font"]}"; letter-spacing:{t["ui_letter"]}px;')
-    style=re.sub(r'font-size:(\d+)px',lambda m:f'font-size:{round(int(m[1])*t["ui_size"]/13)}px',style)
+    style=re.sub(r'font-size:(\d+)px',lambda m:f'font-size:{round(int(m[1])*t["ui_size"]/12)}px',style)
     style=style.replace('padding:8px;',f'padding:{t["control_padding"]}px;')
     return style+'\nQFrame#preview QTextBrowser {background:transparent;}\n'
 

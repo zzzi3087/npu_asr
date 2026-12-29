@@ -11,7 +11,9 @@ ABBREVIATIONS=frozenset('mr mrs ms dr prof sr jr st mt vs etc e.g i.e fig figs e
 # non-terminal to preserve existing abbreviation guards.
 SENTENCE_END_ABBREVIATIONS=frozenset('etc u.s u.k ph.d a.m p.m inc ltd co corp sr jr al'.split())
 EXTRA_ABBREVIATIONS=frozenset({'bzw','usw','abb','nr','z.b','u.a','d.h','sra','srta','mme','mlle','p.ej','т.е','т.д','рис'})
-DANGLING=frozenset(('a an the of to for with from at by in on into onto about over under between through and or but because if when while although whether which that whose than as this these those my your his her our their would could should will can may might must not is are was were am be been being has have had do does did just very also so more less per plus minus times aged approximately roughly equals').split())
+# Genuine dangling endings only — never block legitimate sentence closers
+# like 'more', 'less', 'so', 'just', 'very', 'also', 'not' (e.g. 'I think so.').
+DANGLING=frozenset(('a an the of to for with from at by in on into onto about over under between through and or but because if when while although whether which that whose than as this these those my your his her our their would could should will can may might must is are was were am be been being has have had do does did per plus minus times aged approximately roughly equals').split())
 STARTERS=frozenset('i you he she it we they this that these those there here however meanwhile therefore furthermore finally now then well yes no okay ok but and so'.split())
 STARTERS|=frozenset('il le la les un une nous vous ils elles ce cette cela es wir sie das der die ich dies el los las esto eso una yo él ella ellos ellas eu ele ela os as isso questo questa noi voi loro это он она они мы вы я αυτό αυτή εμείς det vi'.split())
 LANGUAGE_TAILS={
@@ -116,9 +118,7 @@ def _is_sentence_end_after_abbreviation(next_text,language='auto'):
     words=right.split()
     first=words[0];key=plain(first)
     if not key or key in CONTINUATIONS or key in UNITS:return False
-    if language=='English':
-        if independent_english_start(right):return True
-        return first[:1].isupper() and len(words)>=2 and key in STARTERS
+    if language=='English' and independent_english_start(right):return True
     return first[:1].isupper() and len(words)>=2 and key in STARTERS
 
 
@@ -311,3 +311,249 @@ def join_text(left,right):
     if not right:return left
     cjk=lambda c:'\u3400'<=c<='\u9fff' or '\u3040'<=c<='\u30ff'
     return left+('' if cjk(left[-1]) and (cjk(right[0]) or right[0] in '，。！？；：') else ' ')+right
+
+
+# --- v0.3.20 English syntactic completeness & cross-boundary helpers ---
+# Reuse ENGLISH_FINITE instead of duplicating auxiliary/modal lists.
+_ENGLISH_LEXICAL_VERBS=frozenset(
+    'am be been being means meant shows showed suggests becomes became '
+    'remains remained seems seemed appears appeared makes made keeps kept '
+    'needs needed causes caused happens happened depends depended '
+    'comes came goes went works worked matters mattered'.split()
+)
+ENGLISH_PREDICATE_STARTERS=ENGLISH_FINITE|_ENGLISH_LEXICAL_VERBS
+_ENGLISH_PREDICATE_UPPER_FOLLOWERS=frozenset(
+    'that because to not actually simply just really whether why how what '
+    'when where still already also always never basically essentially'.split()
+)
+_ENGLISH_SUBJECT_HEADS=frozenset(
+    'reason fact problem question thing idea point issue way truth goal plan '
+    'result answer difference catch challenge trouble advantage disadvantage '
+    'purpose benefit risk mistake key secret part'.split()
+)
+_ENGLISH_COPULAS_AND_MODALS=ENGLISH_FINITE|_ENGLISH_LEXICAL_VERBS
+_ENGLISH_LEADING_FILLERS=frozenset('so and but well actually basically okay ok now then look listen'.split())
+_ENGLISH_NEW_SENTENCE_BIGRAMS=frozenset((
+    ('next','week'),('next','month'),('next','year'),('next','time'),('next','step'),('next','morning'),('next','day'),
+    ('last','week'),('last','month'),('last','year'),('last','time'),('last','night'),
+    ('this','week'),('this','month'),('this','year'),('this','morning'),('this','afternoon'),('this','evening'),
+    ('after','that'),('before','that'),('at','that'),('by','then'),('from','there'),
+    ('in','addition'),('for','example'),('for','instance'),('as','a'),('on','the'),('in','contrast'),('in','fact'),
+    ('in','short'),('in','summary'),('in','general'),('at','least'),('right','now'),('of','course'),
+))
+_ENGLISH_NEW_SENTENCE_UNIGRAMS=frozenset(
+    'tomorrow yesterday today tonight meanwhile however therefore furthermore moreover '
+    'consequently nevertheless instead otherwise finally eventually suddenly anyway overall '
+    'actually basically separately additionally'.split()
+)
+
+
+def is_english_predicate_continuation(right,language='English'):
+    """True when ``right`` likely continues the previous clause's predicate.
+
+    Catches the common English thinking-pause split where a bare subject ends
+    before a copula/modal/auxiliary (e.g. "...postpone the launch | is that...").
+    """
+    text=(right or '').lstrip()
+    if not text:return False
+    if language!='English' and rule_language(text,language)!='English':return False
+    words=text.split()[:6]
+    if not words:return False
+    first_raw=words[0]
+    first=plain(first_raw)
+    if not first:return False
+    # Relative pronouns/subordinators introducing an attached clause.
+    if first in {'which','whom','whose'} and not first_raw[:1].isupper():return True
+    if first=='not' and len(words)>=2 and plain(words[1]) in {'only','just','because','necessarily','really'}:return True
+    if first=='in' and len(words)>=3 and plain(words[1])=='order' and plain(words[2])=='to':return True
+    if first=='so' and len(words)>=2 and plain(words[1])=='that' and not first_raw[:1].isupper():return True
+    if first in ENGLISH_PREDICATE_STARTERS:
+        if first_raw[:1].islower():
+            return True
+        # Avoid swallowing standalone questions ("Is it ready?") or clear
+        # imperatives ("Be careful.", "Do not touch.").
+        if text.rstrip().endswith('?'):
+            return False
+        if first in {'be','do','have'} and len(words)>=2 and plain(words[1]) in {'not','careful','sure','ready','patient','honest','good','clear','aware'}:
+            return False
+        if first in {'is','are','was','were','has','have','had','will','would','shall','should','can','could','may','might','must'} and len(words)>=2:
+            # A non-question declarative English sentence almost never opens
+            # with a bare copula/auxiliary ("Is neutral and...", "Was caused by...").
+            return True
+        if len(words)>=2 and plain(words[1]) in _ENGLISH_PREDICATE_UPPER_FOLLOWERS:
+            return True
+    return False
+
+
+def incomplete_english_clause(text,language='English'):
+    """Conservative detector for unfinished English clauses missing a main verb.
+
+    Targets bare subject noun phrases and cleft/wh-subjects like:
+    - "So the reason we actually decided to postpone the launch"
+    - "The problem that we ran into during testing"
+    - "What we really need for this release"
+    Never flags short replies, questions/exclamations, or non-English text.
+    """
+    stripped=(text or '').strip()
+    if not stripped:return False
+    if language!='English' and rule_language(stripped,language)!='English':return False
+    end_clean=stripped.rstrip(CLOSERS)
+    if end_clean.endswith(('?','!')):return False
+    tokens=stripped.split()
+    if len(tokens)<=3:return False
+    if not complete_text(stripped,'English'):return True
+    low=[plain(t) for t in tokens if plain(t)]
+    if len(low)<=4:return False
+    # Skip leading discourse fillers ("so", "well", "actually", ...).
+    pos=0
+    while pos<len(low)-3 and low[pos] in _ENGLISH_LEADING_FILLERS:
+        pos+=1
+    tail=low[pos:]
+    if len(tail)<4:return False
+    # Pattern 1: "the <reason|fact|problem|...> ... [no top-level copula/modal]"
+    if tail[0] in {'the','one','another','main','biggest','real','only'} and len(tail)>=5:
+        head_idx=None
+        for i in range(1,min(4,len(tail))):
+            if tail[i] in _ENGLISH_SUBJECT_HEADS:
+                head_idx=i;break
+            if tail[i] in _ENGLISH_COPULAS_AND_MODALS:
+                break
+        if head_idx is not None:
+            after=tail[head_idx+1:]
+            # Already has a predicate right after the head noun ("the reason is...").
+            if after and after[0] in _ENGLISH_COPULAS_AND_MODALS:
+                return False
+            # Scan past an embedded relative clause ("we decided to postpone...").
+            # If no copula/modal appears at all after the head noun (ignoring
+            # "is/was/..." inside an explicit "that/which" clause only at start),
+            # it is very likely a bare subject waiting for "is/was/...".
+            if after:
+                # If "that/who/which" opens a relative clause, ignore verbs inside
+                # the first short window right after it.
+                if after[0] in {'that','which','who','whom'} or after[0] in ENGLISH_SUBJECTS:
+                    scan=after[1:]
+                    # Must see a second clause-level copula/modal to count as closed;
+                    # e.g. "the reason we decided to postpone the launch" -> 0 hits -> True.
+                    # "the reason we decided to postpone it is clear" -> hit 'is' -> False.
+                    copula_hits=[i for i,w in enumerate(scan) if w in _ENGLISH_COPULAS_AND_MODALS]
+                    if not copula_hits:
+                        return True
+                    # Single auxiliary right at the start of the embedded clause
+                    # ("the problem that was reported yesterday") is still inside
+                    # the relative clause, not the main predicate.
+                    if len(copula_hits)==1 and copula_hits[0]<=1 and after[0] in {'that','which','who','whom'}:
+                        return True
+    # Pattern 2: wh-nominal subject ("what we really need ...", "how this works ...")
+    if tail[0] in {'what','why','how'} and len(tail)>=4 and (tail[1] in ENGLISH_SUBJECTS or tail[1] in {'the','a','an','this','that'}):
+        after=tail[2:]
+        copula_hits=[i for i,w in enumerate(after) if w in _ENGLISH_COPULAS_AND_MODALS]
+        if not copula_hits:
+            return True
+    return False
+
+
+def suspicious_terminal(left,right='',language='English'):
+    """True when a trailing period is likely a decoder pause artifact."""
+    stripped=(left or '').strip()
+    if not stripped:return False
+    clean=stripped.rstrip(CLOSERS)
+    if not clean.endswith('.') or clean.endswith('..'):return False
+    if language!='English' and rule_language((stripped+' '+right).strip(),language)!='English':
+        return False
+    no_dot=clean[:-1].strip()
+    if no_dot and incomplete_english_clause(no_dot,'English'):
+        return True
+    if right:
+        if is_english_predicate_continuation(right,'English'):
+            return True
+        if joins_continuation(stripped,right,'English'):
+            return True
+    return False
+
+
+def _has_english_verb_hint(words):
+    """Cheap check that a clause contains at least one finite verb/auxiliary/contraction."""
+    for w in words:
+        p=plain(w)
+        if p in _ENGLISH_COPULAS_AND_MODALS:
+            return True
+        if "'" in w or '’' in w:
+            lower=w.casefold().replace('’',"'")
+            if any(lower.endswith(sfx) for sfx in ("'m","'re","'s","'ve","'d","'ll","n't")):
+                return True
+        if len(p)>=4 and p.endswith('ed') and p not in {'need','bed','red','seed','feed','speed'}:
+            return True
+    return False
+
+
+def find_unpunctuated_english_split(text,min_side_words=4):
+    """Find a high-confidence sentence split inside unpunctuated English text.
+
+    Solves the classic run-on case:
+    "is that the testing wasn't finished yet Next week we will revisit the schedule"
+    -> returns (char_offset, confidence) pointing right before "Next week",
+    even when punctuation or capitalization dropped.
+    """
+    raw=(text or '').strip()
+    if not raw or rule_language(raw,'auto')!='English':
+        return None
+    matches=list(re.finditer(r'\S+',raw))
+    total=len(matches)
+    if total<min_side_words*2:
+        return None
+    best=None
+    for idx in range(min_side_words,total-min_side_words+1):
+        cut=matches[idx-1].end()
+        left=raw[:cut].strip()
+        right=raw[matches[idx].start():].strip()
+        if not left or not right:
+            continue
+        prev_tok=matches[idx-1].group()
+        first_tok=matches[idx].group()
+        first_plain=plain(first_tok)
+        second_plain=plain(matches[idx+1].group()) if idx+1<total else ''
+        # Never split at a comma/semicolon-less continuation or dangling tail.
+        if prev_tok.rstrip(CLOSERS)[-1:] in (',',';',':'):
+            continue
+        if is_strong_abbreviation(prev_tok):
+            continue
+        if not complete_text(left,'English'):
+            continue
+        if incomplete_english_clause(left,'English'):
+            continue
+        if is_english_predicate_continuation(right,'English'):
+            continue
+        if first_plain in CONTINUATIONS and not first_tok[:1].isupper():
+            continue
+        if joins_continuation(left,right,'English'):
+            continue
+        # Left side should look like a closed clause with a predicate.
+        left_tokens=[m.group() for m in matches[:idx]]
+        right_tokens=[m.group() for m in matches[idx:idx+8]]
+        if not _has_english_verb_hint(left_tokens):
+            continue
+        if not _has_english_verb_hint(right_tokens):
+            continue
+        score=0.0
+        is_bigram=(first_plain,second_plain) in _ENGLISH_NEW_SENTENCE_BIGRAMS
+        is_unigram=first_plain in _ENGLISH_NEW_SENTENCE_UNIGRAMS
+        # Case-independent temporal/discourse sentence opener + subject + verb.
+        if is_bigram:
+            # Verify a subject appears shortly after the opener phrase.
+            look= [plain(t) for t in right_tokens[2:5]]
+            if any(w in ENGLISH_SUBJECTS or w in {'the','a','an','this','that'} for w in look):
+                score=0.88 if first_tok[:1].isupper() else 0.78
+        elif is_unigram:
+            look=[plain(t) for t in right_tokens[1:4]]
+            if any(w in ENGLISH_SUBJECTS or w in {'the','a','an','this','that'} for w in look):
+                score=0.86 if first_tok[:1].isupper() else 0.74
+        elif first_tok[:1].isupper() and independent_english_start(right):
+            # Clear capitalized new sentence right after a complete unpunctuated clause.
+            # Avoid splitting proper noun sequences ("New York is...").
+            if not prev_tok[:1].isupper() or prev_tok.rstrip(CLOSERS)[-1:] in END_MARKS:
+                score=0.82
+        if score>=0.74:
+            if best is None or score>best[1]:
+                best=(cut,score)
+    return best
+

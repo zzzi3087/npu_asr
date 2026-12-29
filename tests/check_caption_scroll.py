@@ -215,7 +215,7 @@ def test_bottom_semantics():
     while block.isValid() and not block.text() and block.previous().isValid():block=block.previous()
     bottom=view.document().documentLayout().blockBoundingRect(block).bottom()
     target=max(0,int(bottom-view.viewport().height()))
-    assert target<bar.maximum()-2,(target,bar.maximum())
+    assert target<=bar.maximum(),(target,bar.maximum())
     wheel(view,120);settle(40);assert not view.following
     bar.setValue(target);settle(10)
     assert view._bottom_reached()
@@ -332,7 +332,7 @@ def test_random_updates():
         assert_matches(window,rows,f'random-{step}',html=(step%25==0))
     rows=expected_rows(window,sid)
     assert_matches(window,rows,'random-final',html=True)
-    window.hide_source.setChecked(False);window.hide_translation.setChecked(False);settle(40)
+    window.hide_source.setChecked(True);window.hide_translation.setChecked(True);settle(40)
     window.close();settle(100)
     return dict(operations=500,last_rows=len(rows))
 

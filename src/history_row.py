@@ -12,8 +12,8 @@ class HistoryRow(QFrame):
         super().__init__(parent)
         self.sid=sid;self.full_title='';self.selected=False;self.record_key=None
         self.setObjectName('historyRow')
-        layout=QHBoxLayout(self);layout.setContentsMargins(10,9,5,9);layout.setSpacing(3)
-        text=QVBoxLayout();text.setSpacing(4)
+        layout=QHBoxLayout(self);layout.setContentsMargins(8,4,4,4);layout.setSpacing(2)
+        text=QVBoxLayout();text.setSpacing(1)
         self.title=QLabel();self.title.setObjectName('historyTitle');self.title.setTextFormat(Qt.TextFormat.PlainText)
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
         self.detail=QLabel();self.detail.setObjectName('historyDetail');self.detail.setTextFormat(Qt.TextFormat.PlainText)
@@ -21,7 +21,7 @@ class HistoryRow(QFrame):
         for label in (self.title,self.detail):label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         text.addWidget(self.title);text.addWidget(self.detail);layout.addLayout(text,1)
         self.menu_button=QToolButton();self.menu_button.setText('...');self.menu_button.setObjectName('historyMenu')
-        self.menu_button.setFixedSize(28,28);self.menu_button.setToolTip(tr('重命名或删除此记录'))
+        self.menu_button.setFixedSize(22,22);self.menu_button.setToolTip(tr('重命名或删除此记录'))
         self.menu_button.clicked.connect(lambda:self.menu_requested.emit(self.sid,self.menu_button))
         layout.addWidget(self.menu_button,0,Qt.AlignmentFlag.AlignTop)
 

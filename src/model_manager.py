@@ -119,13 +119,30 @@ def _download(item,target,client,cancel,progress):
             if cancel and cancel.wait(attempt+1):check_cancel(cancel)
 
 
+def _acquire_file_lock(primary,fallback,cancel):
+    """Acquire a cross-process lock, falling back to DATA when MODEL_ROOT is read-only."""
+    for candidate in (primary,fallback):
+        try:
+            Path(candidate).parent.mkdir(parents=True,exist_ok=True)
+            lock=FileLock(str(candidate))
+            while True:
+                try:
+                    lock.acquire(timeout=.5)
+                    return lock
+                except Timeout:
+                    check_cancel(cancel)
+        except PermissionError:
+            if candidate==fallback:raise
+    raise PermissionError(str(primary))
+
+
 def ensure_model(model_id,cancel=None,report=None,only=None,_folder=None):
     spec=catalog()[model_id]
     items=[item for item in spec['files'] if only is None or item['name'] in only]
     # A complete existing installation is reused; writes go to per-user storage.
     folder=Path(_folder) if _folder is not None else model_dir(model_id)
     if only is not None and not folder.exists():folder=MODEL_ROOT/spec['directory']
-    folder.mkdir(parents=True,exist_ok=True)
+    if not folder.exists():folder.mkdir(parents=True,exist_ok=True)
     receipt_name=hashlib.sha256(str(folder.resolve()).encode()).hexdigest()[:16]+'-'+model_id+'.json'
     receipt_path=DATA/'model-validation'/receipt_name
     try:receipt=json.loads(receipt_path.read_text('utf-8'))
@@ -137,8 +154,9 @@ def ensure_model(model_id,cancel=None,report=None,only=None,_folder=None):
         if report and (force or now-last_report>=.3):
             report({'model':spec['name'],'file':item['name'],'completed':completed+current,'total':all_bytes,'stage':stage})
             last_report=now
-    receipt_lock=FileLock(str(MODEL_ROOT/'.locks'/('receipt-'+receipt_name+'.lock')))
-    Path(receipt_lock.lock_file).parent.mkdir(parents=True,exist_ok=True)
+    receipt_lock_path=DATA/'model-validation'/'.locks'/('receipt-'+receipt_name+'.lock')
+    receipt_lock_path.parent.mkdir(parents=True,exist_ok=True)
+    receipt_lock=FileLock(str(receipt_lock_path))
     with requests.Session() as client:
         client.headers['User-Agent']=f'LiveCaptions/{VERSION} model-downloader'
         for item in items:
@@ -147,11 +165,9 @@ def ensure_model(model_id,cancel=None,report=None,only=None,_folder=None):
             if Path(name).name!=name or not name:raise RuntimeError(tr('无效的模型清单路径'))
             target=folder/name
             # Locks are per file, so settings can fetch small tokenizers independently.
-            lock=FileLock(str(MODEL_ROOT/'.locks'/hashlib.sha256(str(target).encode()).hexdigest())+'.lock')
-            Path(lock.lock_file).parent.mkdir(parents=True,exist_ok=True)
-            while True:
-                try:lock.acquire(timeout=.5);break
-                except Timeout:check_cancel(cancel)
+            # Fall back to DATA/.locks when MODEL_ROOT is read-only so verified models still load.
+            lock_key=hashlib.sha256(str(target).encode()).hexdigest()+'.lock'
+            lock=_acquire_file_lock(MODEL_ROOT/'.locks'/lock_key,DATA/'model-locks'/lock_key,cancel)
             try:
                 valid=False;worked=False
                 if _valid_size(target,item):
@@ -200,6 +216,10 @@ def ensure_model(model_id,cancel=None,report=None,only=None,_folder=None):
             finally:lock.release()
     if only is None:
         _resolved[model_id]=folder
-        if model_id=='parakeet' and not (folder/'manifest.json').exists():atomic_json(folder/'manifest.json',{'revision':spec['revision'],'repository':spec['source'],
-            'sha256':{item['name']:item['sha256'] for item in items}})
+        if model_id=='parakeet' and not (folder/'manifest.json').exists():
+            try:
+                atomic_json(folder/'manifest.json',{'revision':spec['revision'],'repository':spec['source'],
+                    'sha256':{item['name']:item['sha256'] for item in items}})
+            except PermissionError:
+                pass
     return folder

@@ -44,8 +44,9 @@ import re
 import time
 import unicodedata
 
-from text_rules import (ABBREVIATIONS, CLOSERS, DANGLING, DEPENDENT, UNITS,
-    complete_text, dangling_tail, is_cjk_text, joins_continuation, number_part,
+from text_rules import (ABBREVIATIONS, CLOSERS, DANGLING, DEPENDENT, END_MARKS, UNITS,
+    complete_text, dangling_tail, incomplete_english_clause, is_cjk_text,
+    is_english_predicate_continuation, joins_continuation, number_part,
     open_delimiters, plain, rule_language, sentence_boundary, sentence_spans,
     unit_count)
 
@@ -73,17 +74,30 @@ _CONNECTORS=frozenset(("'",'’','‐','‑','-'))
 _JOINERS=frozenset(('‌','‍'))
 COMMA = re.compile(r'[，,；;：:——–—]')
 _STRONG_CLAUSE = frozenset((';', ':', '；', '：', '—', '–'))
-END_MARKS = '.!?。！？؟۔।॥'
 # A forced delivery may legally end at a comma clause whose continuation is a
 # conjunction ("..., and then ...").  These ends still make poor word-boundary
 # cuts when a nearby better boundary exists.
 _CONJUNCTION_HEADS=frozenset(('and','but','or','so','yet','then','however','also'))
-_WEAK_ENDS=frozenset(DANGLING)|frozenset(('then','also','however','therefore','meanwhile'))
+_FILLER_TOKENS=frozenset(('uh','um','er','erm','hmm','ah'))
+_WEAK_ENDS=frozenset(DANGLING)|frozenset(('then','also','however','therefore','meanwhile'))|_FILLER_TOKENS
+_VERB_OR_CONTRACTION_HINT=frozenset((
+    'is','are','was','were','am','has','have','had','will','would','shall','should',
+    'can','could','may','might','must','do','does','did','need','needs','want','wants',
+    'think','thinks','know','knows','see','sees','mean','means','show','shows',
+    'make','makes','take','takes','get','gets','give','gives','go','goes','come','comes',
+))
 
 
 def _weak_tail(part):
     words=part.split()
     return bool(words) and plain(words[-1]) in _WEAK_ENDS
+
+
+def _effective_word_count(text):
+    """Word count discounting pure spoken hesitation fillers (uh/um/er/hmm)."""
+    tokens=lexical_tokens(text)
+    if not tokens:return 0
+    return max(0,len(tokens)-sum(1 for t in tokens if plain(t) in _FILLER_TOKENS))
 
 
 @lru_cache(maxsize=8192)
@@ -261,6 +275,11 @@ def _comma_part(text,language,word_limit):
         if words<=0 or words>word_limit:continue
         if not _forced_complete(part,guards):continue
         if _weak_tail(part):continue
+        if guards=='English':
+            if plain(part.split()[0]) not in DEPENDENT:
+                bare_part=part.rstrip().rstrip(CLOSERS).rstrip(',，;；:：—–').strip()
+                if bare_part and incomplete_english_clause(bare_part,'English'):continue
+            if is_english_predicate_continuation(tail,'English'):continue
         last=plain(part.split()[-1])
         first=plain(tail.split()[0])
         # Keep Dr./U.S. attached to the name they introduce and never read a
@@ -294,11 +313,30 @@ def _unsafe_word_end(text,start,end,next_text,language):
     return False
 
 
+def _starts_new_english_clause(tail):
+    """True when text after a conjunction looks like a real clause, not a short NP."""
+    words=tail.split()[:7]
+    if len(words)<3:return False
+    for w in words[1:]:
+        p=plain(w)
+        if p in _VERB_OR_CONTRACTION_HINT:return True
+        if "'" in w or '’' in w:return True
+    return False
+
+
 def _forced_join_ok(part,tail,language):
-    """Forced lexical cuts may precede a conjunction; protect units/names."""
+    """Forced lexical cuts protect units, names, predicates and short NP joins."""
     last=plain(part.split()[-1]);first=plain(tail.split()[0])
     if number_part(last) and (number_part(first) or first in UNITS):return False
-    if first in _CONJUNCTION_HEADS:return True
+    if language=='English':
+        if incomplete_english_clause(part,'English'):return False
+        if is_english_predicate_continuation(tail,'English'):return False
+        if first in _CONJUNCTION_HEADS:
+            # Allow breaking before a coordinating starter only when it opens
+            # a real clause, not a short NP ("a vector | and an axial vector").
+            return _starts_new_english_clause(tail)
+    elif first in _CONJUNCTION_HEADS:
+        return True
     return not joins_continuation(part,tail,language)
 
 
@@ -306,9 +344,9 @@ def _word_part(text,language,word_limit):
     """Bounded lexical word boundary, normally within ``word_limit`` words.
 
     The threshold is a trigger, not a caption-length cap: a nearby safe phrase
-    slightly above it is preferred to collapsing to one word.  A small upward
-    allowance keeps abbreviations/units with their following word; the hard
-    pathological fallback still cuts only between lexical spans.
+    slightly above it is preferred to collapsing to one word.  Checks English
+    completeness/predicate continuation guards so forced cuts avoid slicing
+    subjects from verbs or leaving trailing hesitation fillers.
     """
     spans=lexical_spans(text)
     if not spans:return None
@@ -318,7 +356,7 @@ def _word_part(text,language,word_limit):
         return (value,'') if value and lexical_word_count(value) else None
     guards=rule_language(text,language)
     target=min(word_limit,count-1)
-    allowance=max(2,min(8,word_limit//3))
+    allowance=max(2,min(10,word_limit//3))
 
     def safe(index):
         cut=spans[index][0]
@@ -332,18 +370,37 @@ def _word_part(text,language,word_limit):
         if not _forced_join_ok(part,tail,guards):return None
         return part,tail
 
-    # Exact threshold first; then a small positive allowance for a meaningful
-    # safe phrase; only then walk down but never below two words when context
-    # makes a two-word phrase possible.
-    value=safe(target)
-    if value:return value
-    for index in range(target+1,min(count-1,target+allowance)+1):
+    # Prefer the closest safe clause boundary near target (scanning up first
+    # so we complete a clause rather than hacking it short, then down).
+    candidates=[]
+    lo=max(min(2,target),target-min(12,word_limit//2))
+    hi=min(count-1,target+allowance)
+    for index in range(lo,hi+1):
         value=safe(index)
-        if value:return value
-    minimum=min(2,target)
-    for index in range(target-1,minimum-1,-1):
-        value=safe(index)
-        if value:return value
+        if not value:continue
+        part,tail=value
+        first=plain(tail.split()[0])
+        score=-abs(index-target)
+        if index>=target:score+=1.0
+        if first in _CONJUNCTION_HEADS and _starts_new_english_clause(tail):score+=3.0
+        elif tail[:1].isupper() and first not in {'and','or'}:score+=2.0
+        candidates.append((score,index,part,tail))
+    if candidates:
+        _,_,part,tail=max(candidates,key=lambda item:(item[0],item[1]))
+        return part,tail
+    # Fallback: preserve original safe scan without new strict English checks.
+    for index in list(range(target,hi+1))+list(range(target-1,min(2,target)-1,-1)):
+        cut=spans[index][0]
+        part=text[:cut].strip();tail=text[cut:].strip()
+        if not part or not tail:continue
+        previous=spans[index-1]
+        next_text=text[spans[index][0]:].strip()
+        if _unsafe_word_end(text,previous[0],previous[1],next_text,guards):continue
+        if not complete_text(part,guards) or _weak_tail(part):continue
+        last=plain(part.split()[-1]);first=plain(tail.split()[0])
+        if number_part(last) and (number_part(first) or first in UNITS):continue
+        if first not in _CONJUNCTION_HEADS and joins_continuation(part,tail,guards):continue
+        return part,tail
     # Pathological punctuation-free speech still needs delivery at the deadline.
     # Keep the threshold-sized prefix rather than collapsing to the first word.
     cut=spans[target][0]
@@ -434,7 +491,8 @@ class FinalDeliveryGate:
         if now is None:now=self.now()
         count=self.observe(text,now)
         if not self.enabled or count<=0:return None
-        if count>self.words:return 'words'
+        effective=_effective_word_count(text) if self.words>=10 else count
+        if effective>self.words:return 'words'
         if self.armed_at is not None and now-self.armed_at>self.wait:return 'time'
         return None
 

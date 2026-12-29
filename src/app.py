@@ -19,7 +19,9 @@ from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QFrame,QLabel,QP
     QVBoxLayout,QHBoxLayout,QComboBox,QLineEdit,QListWidget,QListWidgetItem,QTextBrowser,
     QProgressBar,QSplitter,QMenu,QFileDialog,QMessageBox,QInputDialog,QSizePolicy,QCheckBox)
 from storage import DATA,History,load_settings,save_settings,export_session,cue_time
-from resegmentation import merge_groups
+from resegmentation import merge_groups, resegment_session_algorithm
+from tail_reboundary import plan_tail_revision
+from npu_punctuator import NPUPunctuator, plan_npu_tail_revision, resegment_session_with_npu
 from resegment_dialog import ResegmentDialog
 from translation import Translator,get_key,validate_profile,reasoning_capability
 from file_batch_translation import FileBatchTranslator,plan_batches,job_from_record
@@ -150,8 +152,8 @@ class Window(QMainWindow):
         self.sidebar_frame=sidebar
         side=QVBoxLayout(sidebar)
         self.sidebar_layout=side
-        side.setContentsMargins(18,12,18,8)
-        side.setSpacing(15)
+        side.setContentsMargins(10,8,10,6)
+        side.setSpacing(5)
         self.new_button=QPushButton(tr('＋  新建字幕'))
         self.new_button.clicked.connect(self.new_session_view)
         side.addWidget(self.new_button)
@@ -200,26 +202,30 @@ class Window(QMainWindow):
         self.more_sessions.setObjectName('quietButton')
         self.more_sessions.clicked.connect(self.load_more_sessions)
         side.addWidget(self.more_sessions)
+        side_actions=QVBoxLayout()
+        side_actions.setContentsMargins(0,2,0,0)
+        side_actions.setSpacing(1)
         self.retry_button=QPushButton(tr('重试 / 补译当前会话'))
         self.retry_button.setObjectName('quietButton')
         self.retry_button.clicked.connect(self.retry_current)
-        side.addWidget(self.retry_button)
+        side_actions.addWidget(self.retry_button)
         self.resegment_button=QPushButton(tr('重新分句'))
         self.resegment_button.setObjectName('quietButton')
-        self.resegment_button.setToolTip(tr('把被错误切开的相邻字幕合并为一句，并只重新翻译这些句子'))
+        self.resegment_button.setToolTip(tr('忽略现有标点与断句，全面重新分句（已下载 NPU 标点模型时优先使用模型）；可撤销'))
         self.resegment_button.clicked.connect(self.open_resegment)
-        side.addWidget(self.resegment_button)
+        side_actions.addWidget(self.resegment_button)
         self.undo_resegment_button=QPushButton(tr('撤销重新分句'))
         self.undo_resegment_button.setObjectName('quietButton')
         self.undo_resegment_button.setToolTip(tr('恢复最近一次重新分句之前的原始分段和译文'))
         self.undo_resegment_button.clicked.connect(self.undo_resegment)
-        side.addWidget(self.undo_resegment_button)
+        side_actions.addWidget(self.undo_resegment_button)
+        side.addLayout(side_actions)
         split.addWidget(sidebar)
         content=QWidget()
         main=QVBoxLayout(content)
         self.main_layout=main
-        main.setContentsMargins(32,8,32,6)
-        main.setSpacing(8)
+        main.setContentsMargins(16,6,16,6)
+        main.setSpacing(5)
         title_group=QWidget()
         title_column=QVBoxLayout(title_group)
         title_column.setContentsMargins(0,0,0,0);title_column.setSpacing(2)
@@ -293,7 +299,7 @@ class Window(QMainWindow):
         self.translation_target=QComboBox();self.translation_target.setEditable(True)
         self.translation_target.setAccessibleName(tr('翻译目标语言'))
         for value,label in TARGETS:self.translation_target.addItem(tr(label),value)
-        self.translation_target.setMinimumWidth(100);self.translation_target.setMaximumWidth(150)
+        self.translation_target.setMinimumWidth(108);self.translation_target.setMaximumWidth(150)
         self.translation_target.setToolTip(tr('选择或输入目标语言；保存后用于新请求，已完成译文不会自动重译。'))
         translation_layout.addWidget(self.translation_target)
         self.sync_translation_controls()
@@ -340,10 +346,13 @@ class Window(QMainWindow):
         self.collapse_button.setToolTip(tr('折叠或展开顶部控制栏'))
         self.collapse_button.clicked.connect(self.toggle_header)
         overlay_row.addWidget(self.collapse_button)
-        self.hide_source=QCheckBox(tr('不显示原文'));self.hide_translation=QCheckBox(tr('不显示译文'))
+        self.hide_source=QCheckBox(tr('原文'));self.hide_translation=QCheckBox(tr('译文'))
+        self.show_timestamp_box=QCheckBox(tr('时间戳'))
         for control in (self.hide_source,self.hide_translation):
             control.setToolTip(tr('同时控制主页历史字幕和桌面字幕；缺少译文时自动保留原文。'))
             control.toggled.connect(self.change_caption_visibility);overlay_row.addWidget(control)
+        self.show_timestamp_box.setToolTip(tr('显示或隐藏主页历史字幕中的时间戳。'))
+        self.show_timestamp_box.toggled.connect(self.change_caption_visibility);overlay_row.addWidget(self.show_timestamp_box)
         self.sync_caption_visibility()
         self.browser.installEventFilter(self)
         self.place_visibility_overlay()
@@ -434,18 +443,29 @@ class Window(QMainWindow):
 
     def sync_caption_visibility(self):
         for control,visible in zip((self.hide_source,self.hide_translation),caption_visibility(self.settings)):
-            control.blockSignals(True);control.setChecked(not visible);control.blockSignals(False)
+            control.blockSignals(True);control.setChecked(visible);control.blockSignals(False)
+        self.show_timestamp_box.blockSignals(True)
+        self.show_timestamp_box.setChecked(self.settings.get('show_timestamp',True) is not False)
+        self.show_timestamp_box.blockSignals(False)
 
     def change_caption_visibility(self,*_):
-        old=caption_visibility(self.settings)
-        self.settings.update(show_source=not self.hide_source.isChecked(),show_translation=not self.hide_translation.isChecked())
+        old=(*caption_visibility(self.settings),self.settings.get('show_timestamp',True) is not False)
+        self.settings.update(
+            show_source=self.hide_source.isChecked(),
+            show_translation=self.hide_translation.isChecked(),
+            show_timestamp=self.show_timestamp_box.isChecked(),
+        )
         try:save_settings(self.settings)
         except OSError:
-            self.settings.update(zip(('show_source','show_translation'),old));self.sync_caption_visibility()
+            self.settings.update(zip(('show_source','show_translation','show_timestamp'),old));self.sync_caption_visibility()
             self.notify(tr('字幕显示选项未能保存，请检查本机存储空间'));return
         # A settings dialog can remain open while the global controls change.
         if self.dialog:
-            self.dialog.settings.update(show_source=self.settings['show_source'],show_translation=self.settings['show_translation'])
+            self.dialog.settings.update(
+                show_source=self.settings['show_source'],
+                show_translation=self.settings['show_translation'],
+                show_timestamp=self.settings['show_timestamp'],
+            )
         self.render_now(force=True)
 
     def set_translation_status(self,available,detail=''):
@@ -517,13 +537,16 @@ class Window(QMainWindow):
         self.sidebar_restore.setText(tr('▶  显示历史列表') if not compact else tr('列表'))
         self.live_model.setMinimumContentsLength(4 if compact else 12)
         self.live_language.setMinimumContentsLength(4 if compact else 6)
+        lang_w=self.live_language.fontMetrics().horizontalAdvance(tr('中文(普通话)'))+34
+        self.live_language.view().setTextElideMode(Qt.TextElideMode.ElideNone)
+        self.live_language.view().setMinimumWidth(lang_w)
         if compact:
-            self.live_model.setFixedWidth(118);self.live_language.setFixedWidth(76)
+            self.live_model.setFixedWidth(118);self.live_language.setFixedWidth(lang_w)
             self.translation_target.setFixedWidth(86)
         else:
-            for widget in (self.live_model,self.live_language):
-                widget.setMinimumWidth(0);widget.setMaximumWidth(16777215)
-            self.translation_target.setMinimumWidth(100);self.translation_target.setMaximumWidth(150)
+            self.live_model.setMinimumWidth(0);self.live_model.setMaximumWidth(16777215)
+            self.live_language.setMinimumWidth(lang_w);self.live_language.setMaximumWidth(16777215)
+            self.translation_target.setMinimumWidth(108);self.translation_target.setMaximumWidth(150)
         self.translate_button.set_compact(compact);self.desktop_button.set_compact(compact)
         self.start.setMinimumWidth(0 if compact else 112)
         self.export_button.setText(tr('导出') if compact else tr('导出  ↗'))
@@ -972,8 +995,9 @@ class Window(QMainWindow):
         reading=self.reading_mode()
         if getattr(self,'_reading_mode',None)==reading:return
         self._reading_mode=reading
-        # Model and language selection stays available in every mode.
-        for widget in (self.source_summary,self.desktop_button,self.preview_frame,self.meter):
+        # Header controls (model, language, audio source, desktop captions) stay
+        # visible in every mode; only the bottom live preview and meter hide.
+        for widget in (self.preview_frame,self.meter):
             widget.setVisible(not reading)
         self.header.layout_mode=None;self.header.adapt()
 
@@ -1219,6 +1243,7 @@ class Window(QMainWindow):
                 cancelled=self.translator.cancel_queued(segment=draft['id'])
                 if cancelled:self.drafts.translated(draft['id'],'',False)
                 if not self.settings['translate']:self.drafts.finish(ident)
+            self._maybe_revise_tail(self.current_session)
             self.pump(self.current_session)
             self.schedule_sessions_refresh()
             self.render()
@@ -1327,11 +1352,13 @@ class Window(QMainWindow):
             self.set_translation_status(False,tr('翻译设置不完整，请检查服务地址、模型和密钥'))
             return
         for row in queued:
-            if row['id'] in self.active_jobs:continue
+            rev=int(row.get('revision') or 0)
+            job_id=f"{row['id']}::r{rev}" if rev>0 else row['id']
+            if job_id in self.active_jobs:continue
             row_profile=dict(profile,source_language=row.get('source_language') or 'auto')
-            try:self.translator.enqueue(sid,row['id'],row['en'],self.history.context(row['id']),row_profile,key)
+            try:self.translator.enqueue(sid,job_id,row['en'],self.history.context(row['id']),row_profile,key)
             except queue.Full:break
-            self.active_jobs.add(row['id'])
+            self.active_jobs.add(job_id)
             self.history.update(row['id'],'pending')
             self.history.translation_source(row['id'],row_profile)
 
@@ -1747,18 +1774,29 @@ class Window(QMainWindow):
                 if sid==self.view_session:self.render()
             return
         self.active_jobs.discard(ident)
-        if ident in self.stale_translation_jobs or self.history.batch_run(sid):
+        base_id,sent_rev=ident,0
+        if '::r' in ident:
+            cand_id,cand_rev=ident.rsplit('::r',1)
+            if cand_rev.isdigit():
+                base_id,sent_rev=cand_id,int(cand_rev)
+        if ident in self.stale_translation_jobs or base_id in self.stale_translation_jobs or self.history.batch_run(sid):
             self.stale_translation_jobs.discard(ident)
+            if ident==base_id:self.stale_translation_jobs.discard(base_id)
             self.pump(sid);self.pump_waiting()
             return
-        if not self.history.segment(ident):
+        seg=self.history.segment(base_id)
+        if not seg:
             # A deleted session must not strand other work behind a formerly full queue.
             for active_sid in {self.current_session,self.view_session}:
                 if active_sid:self.pump(active_sid)
             self.pump_waiting()
             return
-        self.history.update(ident,'done' if success else 'failed',text if success else '', '' if success else text)
-        if success:self.drafts.finish(ident)
+        if int(seg.get('revision') or 0)!=sent_rev:
+            # Stale reply for an earlier boundary revision; drop it cleanly.
+            self.pump(sid);self.pump_waiting()
+            return
+        self.history.update(base_id,'done' if success else 'failed',text if success else '', '' if success else text)
+        if success:self.drafts.finish(base_id)
         self.set_translation_status(success,'' if success else text)
         self.pump(sid)
         if self.current_session and self.current_session!=sid:self.pump(self.current_session)
@@ -1781,6 +1819,42 @@ class Window(QMainWindow):
         self.render()
         if started:self.notify(tr('已提交上下文分批补译；当前目标语言的已完成译文会保留'))
 
+    def _maybe_revise_tail(self,sid):
+        """Opportunistically heal the last <=2 live rows without touching older history."""
+        if not sid or self.closing or self.resegment_busy(sid):
+            return
+        if self.settings.get('legacy_segmentation'):
+            return
+        # history.rows() already returns chronological order (ORDER BY seq).
+        tail=self.history.rows(sid,3)
+        if len(tail)<2:
+            return
+        mode=self.settings.get('segmentation','balanced')
+        language=self.settings.get('source_language','auto')
+        action=None
+        used_npu=False
+        if mode in ('sentence','record'):
+            if not hasattr(self,'_npu_punctuator'):
+                self._npu_punctuator=NPUPunctuator()
+            if self._npu_punctuator._ensure_loaded():
+                used_npu=True
+                action=plan_npu_tail_revision(tail,self._npu_punctuator,language=language)
+        if not used_npu and action is None:
+            action=plan_tail_revision(tail,language=language)
+        if not action:
+            return
+        old_revs={r['id']:int(r.get('revision') or 0) for r in tail if r.get('id') in action['row_ids']}
+        queued_status='queued' if self.settings['translate'] else 'disabled'
+        updated=self.history.apply_tail_revision(sid,action,queued_status=queued_status)
+        if not updated:
+            return
+        for rid,old_rev in old_revs.items():
+            old_job_id=f'{rid}::r{old_rev}' if old_rev>0 else rid
+            for _,jid,*_ in self.translator.cancel_queued(session=sid,segment=old_job_id):
+                self.active_jobs.discard(jid)
+            self.drafts.finish(rid)
+        if hasattr(self,'browser'):
+            self.browser.request_rebase()
     def resegment_busy(self,sid):
         run=self.history.batch_run(sid)
         return bool(run) and run['run_id'] in self.batch_active_runs
@@ -1795,17 +1869,36 @@ class Window(QMainWindow):
         if self.resegment_busy(sid):
             self.notify(tr('该会话正在翻译，请等待完成后再重新分句'));return
         rows=self.history.rows(sid)
-        groups=merge_groups(rows,rows[0].get('source_language') or 'auto') if rows else []
-        if not groups:
-            self.notify(tr('当前会话没有可合并的字幕'));return
-        if ResegmentDialog(groups,self).exec()!=ResegmentDialog.DialogCode.Accepted:return
-        self.history.apply_merges(sid,groups)
+        if not rows:
+            self.notify(tr('当前会话没有可重新分句的字幕'));return
+        language=rows[0].get('source_language') or 'auto'
+        new_rows=None
+        engine_label=''
+        if not hasattr(self,'_npu_punctuator'):
+            self._npu_punctuator=NPUPunctuator()
+        if self._npu_punctuator._ensure_loaded():
+            new_rows=resegment_session_with_npu(rows,self._npu_punctuator,language=language)
+            if new_rows:
+                engine_label=tr('Intel NPU 语义标点模型')
+        if not new_rows:
+            new_rows=resegment_session_algorithm(rows,language=language)
+            engine_label=tr('去标点规则引擎')
+        if not new_rows:
+            self.notify(tr('当前会话没有可重新分句的字幕'));return
+        old_texts=[(r.get('en') or '').strip() for r in rows]
+        new_texts=[r['text'].strip() for r in new_rows]
+        if old_texts==new_texts:
+            self.notify(tr('重新分句结果与当前一致'));return
+        dlg=ResegmentDialog(parent=self,new_rows=new_rows,old_count=len(rows),engine_label=engine_label)
+        if dlg.exec()!=ResegmentDialog.DialogCode.Accepted:return
+        queued_status='queued' if self.settings['translate'] else 'disabled'
+        self.history.apply_full_resegment(sid,new_rows,queued_status=queued_status)
         self.browser.request_rebase();self.render_now()
         if self.settings['translate']:
             self.start_file_translation(sid)
-            self.notify(tr('已合并 {0} 处字幕并提交重新翻译，可撤销').format(len(groups)))
+            self.notify(tr('已重新分句（{0} → {1} 条，{2}）并提交重译，可撤销').format(len(rows),len(new_rows),engine_label))
         else:
-            self.notify(tr('已合并 {0} 处字幕，可撤销').format(len(groups)))
+            self.notify(tr('已重新分句（{0} → {1} 条，{2}），可撤销').format(len(rows),len(new_rows),engine_label))
 
     def undo_resegment(self):
         sid=self.view_session

@@ -53,7 +53,7 @@ try:
     failed=w.history.add(sid,'Sample data scattering.',1000,2000,status='queued')
     w.render_now();settle()
     assert not any(text in w.browser.toPlainText() for text in ('等待翻译','翻译中','未启用','不可用'))
-    w.hide_source.setChecked(True);w.capturing=True;w.last_partial='Unconfirmed original.'
+    w.hide_source.setChecked(False);w.capturing=True;w.last_partial='Unconfirmed original.'
     w.refresh_desktop();settle()
     assert w.desktop._key[:2]==((('', '标记是示例内容候选者。'),),'')
     assert 'Sample data scattering.' not in w.browser.toPlainText()
@@ -66,17 +66,17 @@ try:
     assert w.translation_warning.mapTo(w,QPoint()).x()>w.width()/2
     assert w.footer.height()<=24
     # One global pair of controls drives both displays, without changing storage.
-    w.hide_source.setChecked(True);settle()
+    w.hide_source.setChecked(False);settle()
     text=w.browser.toPlainText();assert 'Markers are' not in text and '标记是' in text
     assert 'Sample data scattering.' in text  # missing translation falls back
     assert w.desktop._key[0]==(('', '标记是示例内容候选者。'),('Sample data scattering.',''))
     assert load_settings()['show_source'] is False
-    w.hide_translation.setChecked(True);settle()
+    w.hide_translation.setChecked(False);settle()
     assert not w.browser.toPlainText().strip() and not w.desktop.isVisible()
-    w.hide_source.setChecked(False);settle()
+    w.hide_source.setChecked(True);settle()
     assert 'Markers are' in w.browser.toPlainText() and '标记是' not in w.browser.toPlainText()
     assert all(not pair[1] for pair in w.desktop._key[0])
-    w.hide_source.setChecked(True);w.hide_translation.setChecked(False);settle()
+    w.hide_source.setChecked(False);w.hide_translation.setChecked(True);settle()
     w.history.finish(sid)
     healthy=True;w.retry_current();until(lambda:w.history.segment(failed)['status']=='done');settle(180)
     assert request_count==2 and not w.translation_warning.isVisible()
@@ -105,14 +105,19 @@ try:
     w.render_now();settle()
     assert 'Signals oscillate.' in w.browser.toPlainText()
     assert w.desktop._key[0][-1]==('Signals oscillate.','')
-    w.hide_translation.setChecked(True);settle()
-    assert not w.browser.toPlainText().strip() and not w.desktop.isVisible()
     w.hide_translation.setChecked(False);settle()
+    assert not w.browser.toPlainText().strip() and not w.desktop.isVisible()
+    w.hide_translation.setChecked(True);settle()
     w.on_translation(sid,latest,'信号会振荡。',True);settle(180)
     assert w.desktop._key[0][-1]==('', '信号会振荡。')
     assert '信号会振荡。' in w.browser.toPlainText() and 'Signals oscillate.' not in w.browser.toPlainText()
     # Raw overlay drawing contains no branding or live-preview labels.
-    w.hide_source.setChecked(False);settle()
+    w.hide_source.setChecked(True);settle()
+    # Timestamp checkbox hides/shows MM:SS stamps in main browser without changing storage.
+    w.show_timestamp_box.setChecked(False);settle()
+    assert '00:02' not in w.browser.toPlainText() and load_settings()['show_timestamp'] is False
+    w.show_timestamp_box.setChecked(True);settle()
+    assert '00:02' in w.browser.toPlainText() and load_settings()['show_timestamp'] is True
     drawn=[];original=w.desktop._text_path
     def capture(text,*args,**kwargs):drawn.append(text);return original(text,*args,**kwargs)
     w.desktop._text_path=capture;w.capturing=True;w.last_partial='A signal oscillates.'

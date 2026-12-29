@@ -5,10 +5,10 @@ from typography import valid_family
 
 def default_desktop_captions():
     return dict(enabled=True,locked=True,topmost=True,sentence_count=2,width=1000,max_lines=3,
-        source_font='Microsoft YaHei UI',translation_font='Microsoft YaHei UI',source_size=36,translation_size=32,
-        source_color='#ffffff',translation_color='#ffffff',outline_color='#000000',outline_width=2.5,
-        bold=True,line_height=1.15,bilingual_gap=6,sentence_gap=14,screen='',x=None,bottom=None,
-        preview_enabled=True,preview_font='Microsoft YaHei UI',preview_size=28,preview_color='#ffffff',preview_gap=14)
+        source_font='Microsoft YaHei UI',translation_font='Microsoft YaHei UI',source_size=16,translation_size=16,
+        source_color='#ffffff',translation_color='#ffffff',outline_color='#000000',outline_width=2.0,
+        bold=True,line_height=1.0,bilingual_gap=2,sentence_gap=8,screen='',x=None,bottom=None,
+        preview_enabled=True,preview_font='Microsoft YaHei UI',preview_size=16,preview_color='#ffffff',preview_gap=8)
 
 def normalize_desktop_captions(value=None,strict=False):
     result=default_desktop_captions()

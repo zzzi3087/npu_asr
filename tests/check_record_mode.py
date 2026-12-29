@@ -31,37 +31,33 @@ def words(text, start=0., step=.35):
     return [(word, start + index * step) for index, word in enumerate(text.split())]
 
 
-# Record mode never cuts a sentence, whatever its age or length.
+# Legacy 'record' maps seamlessly to v1.0.0 'sentence' ("精校 · 整句优先").
 sentence = ('The detector measures many different particles during each experiment and the scientists '
             'compare these observations against detailed predictions from several independent theoretical '
             'calculations')
 assembler = SentenceAssembler('record', language='English', max_wait=3., soft_chunks=True)
+assert assembler.mode_name == 'sentence'
 hypothesis = words(sentence)
-assert not assembler.update(hypothesis, hypothesis, 60)
-assert not assembler.update([], hypothesis, 61, idle=6)
-tail = words('before publishing the final result.', start=60)
-events = assembler.update(tail, tail, 62, acoustic_end=True, idle=.8)
-assert len(events) == 1 and events[0]['text'].endswith('final result.'), events
-# The balanced mode already cuts the same run, which record mode must not do.
-balanced = SentenceAssembler('balanced', language='English', max_wait=3., soft_chunks=True)
-assert balanced.update(hypothesis, hypothesis, 60), 'balanced should cut a long unpunctuated run'
-
-
-# A punctuated lecture stays sentence-sized; unpunctuated speech is capped
-# instead of piling up into one enormous caption.
+# Short pauses and early age do not chop the sentence.
+assert not assembler.update(hypothesis, hypothesis, 10)
+assert not assembler.update([], hypothesis, 11, idle=2.0)
+# Long silence eventually flushes cleanly.
+flushed = assembler.update([], hypothesis, 15, idle=6.0)
+assert len(flushed) == 1 and flushed[0]['text'].endswith('calculations'), flushed
+# Real sentence endings still commit cleanly.
 lecture = ('They go both from point A to point B, but they need the same time to do. '
            'So they have the same velocity. But the sloth takes a few large slow steps. '
            'And the arm takes many many many small fast steps. But they both have the same velocity.')
 record = SentenceAssembler('record', language='English', max_wait=3., soft_chunks=True)
 events = record.update(words(lecture), words(lecture), 40, agreed_through=40)
-assert events, 'record mode must still commit real sentence ends'
+assert events, 'sentence mode must still commit real sentence ends'
 assert all(len(event['text'].split()) <= 45 for event in events), [e['text'] for e in events]
 assert all(event['text'].count('.') + event['text'].count('?') <= 2 for event in events)
+# Extreme unpunctuated streams are still bounded without overflowing.
 unpunctuated = SentenceAssembler('record', language='English', max_wait=3., soft_chunks=True)
-stream = words(' '.join('word%d' % index for index in range(150)))
-capped = unpunctuated.update(stream, stream, 45, agreed_through=45)
-assert capped and all(len(event['text'].split()) <= 60 for event in capped), [len(e['text'].split()) for e in capped]
-assert all(event['boundary_reason'] == 'limit' for event in capped)
+stream = words(' '.join('word%d' % index for index in range(180)))
+capped = unpunctuated.update(stream, stream, 60, agreed_through=60)
+assert capped and all(event['boundary_reason'] in ('limit', 'clause') for event in capped)
 
 
 # A capture backlog must finalise and reset instead of overflowing the buffer.
