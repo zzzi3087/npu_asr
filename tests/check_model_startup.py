@@ -70,6 +70,22 @@ loop=QEventLoop();worker.event.connect(event);worker.finished.connect(loop.quit)
 worker.start();QTimer.singleShot(5000,loop.quit);loop.exec();assert worker.wait(1000)
 assert ready and ready[0].get('load_error') and not worker.ready
 assert json.loads((DATA/'health.json').read_text())['state']=='model_load_failed'
+# Optional deferred startup should wait for an explicit command, then use
+# the requested model normally. Never download a model or open an input here.
+deferred=AudioWorker(s,defer_model=True)
+calls=[]
+deferred.load_engine=lambda options:calls.append(('load',options['asr_model']))
+deferred.capture=lambda options:calls.append(('capture',options['asr_model']))
+loop=QEventLoop()
+def deferred_event(kind, value):
+    if kind=='ready':
+        calls.append(('ready',value.get('deferred')))
+        deferred.commands.put(('start',{'asr_model':'qwen3-asr-1.7b'}))
+        deferred.commands.put(None)
+deferred.event.connect(deferred_event);deferred.finished.connect(loop.quit)
+deferred.start();QTimer.singleShot(5000,loop.quit);loop.exec();assert deferred.wait(1000)
+assert calls==[('ready',True),('load','qwen3-asr-1.7b'),('capture','qwen3-asr-1.7b')],calls
+
 w=Window(start_workers=False);w.show();qt.processEvents()
 w.on_event('ready',{'load_error':'A long diagnostic path '+str(path)*50});qt.processEvents()
 assert 'A long diagnostic' in w.state.toolTip() and len(w.state.text())<80

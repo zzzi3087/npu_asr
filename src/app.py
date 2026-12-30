@@ -17,7 +17,7 @@ from PySide6.QtGui import QFont,QKeySequence,QShortcut,QTextCursor,QTextBlockFor
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QFrame,QLabel,QPushButton,QToolButton,
     QVBoxLayout,QHBoxLayout,QComboBox,QLineEdit,QListWidget,QListWidgetItem,QTextBrowser,
-    QProgressBar,QSplitter,QMenu,QFileDialog,QMessageBox,QInputDialog,QSizePolicy,QCheckBox)
+    QProgressBar,QSplitter,QStackedWidget,QMenu,QFileDialog,QMessageBox,QInputDialog,QSizePolicy,QCheckBox)
 from storage import DATA,History,load_settings,save_settings,export_session,cue_time
 from resegmentation import merge_groups
 from tail_reboundary import plan_tail_revision
@@ -37,6 +37,11 @@ from switch_button import SwitchButton
 from audio_sources import source_label
 from history_row import HistoryRow
 from workspace_header import WorkspaceHeader
+from studio_widgets import BrandMark, FittedLabel, Selector, SourceButton, StatusBadge, VisibilityCheck
+from audio_chooser import AudioChooser, Welcome
+from caption_track import CaptionTrack
+from audio_monitor import LiveMonitor
+from studio_icons import icon
 from languages import ASR_MODELS,TARGETS,source_languages,source_language_for_model,label as language_label
 from app_paths import RESOURCE_DIR
 from caption_visibility import caption_visibility,visible_caption_pair
@@ -48,7 +53,7 @@ from PySide6.QtGui import QIcon
 from export_dialog import ExportDialog
 from search_dialog import SearchDialog
 
-from theme import STYLE,apply_theme,normalize_colors,effective_colors,normalize_theme
+from theme import STYLE,apply_theme,normalize_colors,effective_colors,normalize_theme,sidebar_colors
 from system_theme import SystemTheme
 from typography import normalize_typography,make_font
 
@@ -61,7 +66,7 @@ def local_date(value, pattern=tr('MM月dd日  HH:mm')):
 class Window(QMainWindow):
     exited=Signal()
 
-    def __init__(self,autostart=False,start_workers=True):
+    def __init__(self,autostart=False,start_workers=True,*,defer_model=False):
         super().__init__()
         self.setWindowTitle(tr('实时字幕'))
         self.setWindowIcon(QIcon(str(RESOURCE_DIR/'assets'/'app.ico')))
@@ -112,7 +117,7 @@ class Window(QMainWindow):
         self.desktop.locked_requested.connect(lambda locked:self.change_desktop(locked=locked))
         self.desktop.settings_requested.connect(lambda:self.open_settings(page='desktop'))
         self.last_partial=''
-        self.worker=AudioWorker(self.settings) if start_workers else None
+        self.worker=AudioWorker(self.settings,defer_model=defer_model) if start_workers else None
         self.translator=Translator()
         self.translator.result.connect(self.on_translation)
         self.translator.start()
@@ -144,10 +149,12 @@ class Window(QMainWindow):
     def build_ui(self):
         root=QWidget()
         self.setCentralWidget(root)
-        outer=QHBoxLayout(root)
-        outer.setContentsMargins(0,0,0,0)
+        outer=QVBoxLayout(root)
+        outer.setContentsMargins(5,5,5,5)
+        outer.setSpacing(5)
+        self.build_titlebar(outer)
         split=QSplitter(Qt.Orientation.Horizontal)
-        outer.addWidget(split)
+        outer.addWidget(split,1)
         sidebar=QFrame()
         sidebar.setObjectName('sidebar')
         sidebar.setMinimumWidth(220)
@@ -155,25 +162,46 @@ class Window(QMainWindow):
         self.sidebar_frame=sidebar
         side=QVBoxLayout(sidebar)
         self.sidebar_layout=side
-        side.setContentsMargins(10,8,10,6)
-        side.setSpacing(5)
-        self.new_button=QPushButton(tr('＋  新建字幕'))
-        self.new_button.clicked.connect(self.new_session_view)
-        side.addWidget(self.new_button)
+        side.setContentsMargins(12,8,12,10)
+        side.setSpacing(7)
+        brand=QHBoxLayout()
+        source_label=QLabel(tr('音频来源'))
+        source_label.setObjectName('sourceHeading')
+        brand.addWidget(source_label,1)
+        self.sidebar_collapse=QPushButton()
+        self.sidebar_collapse.setObjectName('panelControl')
+        self.sidebar_collapse.setAccessibleName(tr('◀  收起'))
+        self.sidebar_collapse.setToolTip(tr('隐藏左侧历史列表，把宽度留给字幕 · Ctrl+B'))
+        self.sidebar_collapse.clicked.connect(lambda:self.set_sidebar_visible(False))
+        brand.addWidget(self.sidebar_collapse)
+        side.addLayout(brand)
+        self.chooser=AudioChooser()
+        self.chooser.sourceRequested.connect(self.select_audio_source)
+        self.chooser.open_audio.clicked.connect(self.choose_audio)
+        self.chooser.open_audio.filesDropped.connect(self.queue_audio)
+        side.addWidget(self.chooser)
         self.files_button=QPushButton(tr('音频文件 · 队列'))
+        self.files_button.setObjectName('queueAction')
+        self.files_button.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
         self.files_button.setToolTip(tr('添加本地音频、查看预处理和 NPU 转录进度'))
         self.files_button.clicked.connect(self.open_files)
         side.addWidget(self.files_button)
-        label_row=QHBoxLayout();label_row.setContentsMargins(0,0,0,0);label_row.setSpacing(6)
-        label=QLabel(tr('历史记录'))
-        label.setObjectName('eyebrow')
-        self.sidebar_collapse=QPushButton(tr('◀  收起'))
-        self.sidebar_collapse.setObjectName('quietButton')
-        self.sidebar_collapse.setToolTip(tr('隐藏左侧历史列表，把宽度留给字幕 · Ctrl+B'))
-        self.sidebar_collapse.clicked.connect(lambda:self.set_sidebar_visible(False))
-        label_row.addWidget(label);label_row.addStretch(1);label_row.addWidget(self.sidebar_collapse)
+        side.addWidget(self.separator())
+        label_row=QHBoxLayout();label_row.setSpacing(6)
+        label=QLabel(tr('历史记录'));label.setObjectName('historyHeading')
+        label_row.addWidget(label);label_row.addStretch()
+        self.search_all_button=QPushButton()
+        self.search_all_button.setObjectName('panelControl')
+        self.search_all_button.setAccessibleName(tr('全文搜索字幕'))
+        self.search_all_button.setToolTip(tr('在全部已保存记录的原文和译文中搜索 · Ctrl+F'))
+        self.search_all_button.clicked.connect(self.open_search)
+        label_row.addWidget(self.search_all_button)
         side.addLayout(label_row)
         self.search=QLineEdit()
+        self.search.setObjectName('historySearch')
+        self.search_icon=self.search.addAction(QIcon(),QLineEdit.ActionPosition.LeadingPosition)
+        self.search_icon.setText(tr('历史记录'))
+        self.search_icon.triggered.connect(lambda:self.search.setFocus())
         self.search.setPlaceholderText(tr('搜索标题、中英文…'))
         self.search.setClearButtonEnabled(True)
         self.search_timer=QTimer(self)
@@ -182,11 +210,19 @@ class Window(QMainWindow):
         self.search_timer.timeout.connect(self.refresh_sessions)
         self.search.textChanged.connect(lambda:self.search_timer.start())
         side.addWidget(self.search)
-        self.search_all_button=QPushButton(tr('全文搜索字幕'))
-        self.search_all_button.setObjectName('quietButton')
-        self.search_all_button.setToolTip(tr('在全部已保存记录的原文和译文中搜索 · Ctrl+F'))
-        self.search_all_button.clicked.connect(self.open_search)
-        side.addWidget(self.search_all_button)
+        self.history_pages=QStackedWidget()
+        self.no_history=QWidget()
+        empty=QVBoxLayout(self.no_history)
+        empty.setContentsMargins(0,12,0,0);empty.setSpacing(10)
+        empty.addStretch(1)
+        self.history_symbol=QLabel()
+        empty.addWidget(self.history_symbol,0,Qt.AlignmentFlag.AlignHCenter)
+        self.history_hint=QLabel()
+        self.history_hint.setObjectName('historyHint')
+        self.history_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.history_hint.setWordWrap(True)
+        empty.addWidget(self.history_hint)
+        empty.addStretch(3)
         self.sessions=QListWidget()
         self.sessions.setObjectName('historyList')
         self.sessions.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -200,14 +236,28 @@ class Window(QMainWindow):
         self.history_delete=self.history_menu.addAction(tr('删除'))
         self.history_rename.triggered.connect(lambda:self.rename_session(self.history_menu_sid))
         self.history_delete.triggered.connect(lambda:self.delete_session(self.history_menu_sid))
-        side.addWidget(self.sessions,1)
+        self.history_pages.addWidget(self.sessions)
+        self.history_pages.addWidget(self.no_history)
+        side.addWidget(self.history_pages,1)
         self.more_sessions=QPushButton(tr('加载更多历史'))
         self.more_sessions.setObjectName('quietButton')
         self.more_sessions.clicked.connect(self.load_more_sessions)
         side.addWidget(self.more_sessions)
-        side_actions=QVBoxLayout()
-        side_actions.setContentsMargins(0,2,0,0)
-        side_actions.setSpacing(1)
+        self.track_panel=QFrame()
+        self.track_panel.setObjectName('trackPanel')
+        timeline=QVBoxLayout(self.track_panel)
+        timeline.setContentsMargins(0,5,0,2)
+        timeline.setSpacing(2)
+        side_actions=QHBoxLayout()
+        self.track_icon=QLabel()
+        self.track_icon.setObjectName('trackIcon')
+        side_actions.addWidget(self.track_icon)
+        track_title=QLabel(tr('字幕轨道'))
+        track_title.setObjectName('trackHeading')
+        side_actions.addWidget(track_title)
+        side_actions.addSpacing(12)
+        side_actions.setContentsMargins(14,0,14,0)
+        side_actions.setSpacing(5)
         self.retry_button=QPushButton(tr('重试 / 补译当前会话'))
         self.retry_button.setObjectName('quietButton')
         self.retry_button.clicked.connect(self.retry_current)
@@ -222,166 +272,102 @@ class Window(QMainWindow):
         self.undo_resegment_button.setToolTip(tr('恢复最近一次重新分句之前的原始分段和译文'))
         self.undo_resegment_button.clicked.connect(self.undo_resegment)
         side_actions.addWidget(self.undo_resegment_button)
-        side.addLayout(side_actions)
+        for button in (self.retry_button,self.resegment_button,self.undo_resegment_button):
+            button.setObjectName('sessionAction')
+            button.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Preferred)
+            if not button.toolTip():button.setToolTip(button.text())
+        side_actions.addStretch()
+        self.segment_count=QLabel('')
+        self.segment_count.setObjectName('muted')
+        side_actions.addWidget(self.segment_count)
+        timeline.addLayout(side_actions)
+        self.track=CaptionTrack()
+        self.track.setAccessibleName(tr('字幕轨道'))
+        self.track.seekRequested.connect(self.seek_caption)
+        timeline.addWidget(self.track)
         split.addWidget(sidebar)
-        content=QWidget()
-        main=QVBoxLayout(content)
-        self.main_layout=main
-        main.setContentsMargins(16,6,16,6)
-        main.setSpacing(5)
-        title_group=QWidget()
-        title_column=QVBoxLayout(title_group)
-        title_column.setContentsMargins(0,0,0,0);title_column.setSpacing(2)
-        self.sidebar_restore=QPushButton(tr('▶  显示历史列表'))
-        self.sidebar_restore.setObjectName('quietButton')
-        self.sidebar_restore.setToolTip(tr('显示左侧历史列表 · Ctrl+B'))
-        self.sidebar_restore.clicked.connect(lambda:self.set_sidebar_visible(True))
-        self.sidebar_restore.hide()
-        self.state=QLabel(tr('正在准备 NPU…'))
-        self.state.setObjectName('eyebrow')
-        self.state.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Preferred)
-        title_column.addWidget(self.sidebar_restore,0,Qt.AlignmentFlag.AlignLeft)
+        self.sheet=QFrame()
+        self.sheet.setObjectName('transcriptSheet')
+        sheet=QVBoxLayout(self.sheet)
+        self.main_layout=sheet
+        sheet.setContentsMargins(10,8,10,4)
+        sheet.setSpacing(5)
         self.asr_selection=QWidget();self.asr_selection.setObjectName('liveAsrSelection')
         selection_layout=QHBoxLayout(self.asr_selection)
         selection_layout.setContentsMargins(0,0,0,0);selection_layout.setSpacing(8)
-        self.live_model=QComboBox();self.live_language=QComboBox()
+        self.live_model=Selector();self.live_language=Selector()
         for name,model in ASR_MODELS:self.live_model.addItem(name.split(' · ')[0],model)
-        self.model_caption=self.language_caption=None
-        for text,field,chars in ((tr('实时模型'),self.live_model,12),(tr('转录语言'),self.live_language,6)):
-            column=QVBoxLayout();column.setSpacing(2)
-            caption=QLabel(text);caption.setObjectName('muted');caption.setBuddy(field)
+        for text,field in ((tr('实时模型'),self.live_model),(tr('转录语言'),self.live_language)):
             field.setAccessibleName(text);field.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-            field.setMinimumContentsLength(chars)
             field.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-            column.addWidget(caption);column.addWidget(field);selection_layout.addLayout(column)
-            if field is self.live_model:self.model_caption=caption
-            else:self.language_caption=caption
+            field.view().setTextElideMode(Qt.TextElideMode.ElideNone)
+            selection_layout.addWidget(field)
         self.live_model.setToolTip(tr('实时收音使用的模型；选择后自动保存，下次开始收音生效。文件队列有独立模型。'))
         self.live_language.setToolTip(tr('实时收音的源语言；随模型更新可选项。Parakeet v3 仅自动识别，Qwen/Mega 可强制指定语言。翻译目标语言在下方选择。'))
         self.live_model.activated.connect(self.change_live_model)
         self.live_language.activated.connect(self.change_live_language)
         self.sync_live_asr_controls()
-        controls_widget=QWidget();controls_widget.setObjectName('headerControls')
-        controls=QHBoxLayout(controls_widget)
-        controls.setContentsMargins(0,0,0,0);controls.setSpacing(6)
-        self.badge=QLabel(tr('NPU 加载中'))
-        self.badge.setObjectName('badge')
-        self.badge.setFixedHeight(28)
-        self.actions_layout=controls
-        self.source_summary=QToolButton()
-        self.source_summary.setObjectName('sourceButton')
-        self.source_summary.setAccessibleName(tr('选择音频来源'))
-        self.source_summary.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.source_menu=QMenu(self.source_summary)
-        self.source_menu.aboutToShow.connect(self.populate_source_menu)
-        self.source_summary.setMenu(self.source_menu)
-        controls.addWidget(self.source_summary)
-        controls.addStretch(1)
-        self.desktop_button=SwitchButton(tr('桌面字幕'))
-        self.desktop_button.setAccessibleName(tr('桌面字幕显示开关'))
-        self.desktop_button.setToolTip(tr('仅显示或隐藏桌面字幕 · Ctrl+Shift+D；外观与位置在设置 → 桌面字幕'))
-        self.desktop_button.toggled.connect(lambda enabled:self.change_desktop(enabled=enabled))
-        controls.addWidget(self.desktop_button)
-        self.export_button=QToolButton()
-        self.export_button.setText(tr('导出  ↗'))
-        self.export_button.setToolTip(tr('导出当前记录或批量导出多条历史记录；Ctrl+E 快速导出当前记录'))
-        self.export_button.clicked.connect(self.open_export)
-        controls.addWidget(self.export_button)
-        self.settings_button=QToolButton()
-        self.settings_button.setText(tr('设置'))
-        self.settings_button.setToolTip(tr('打开设置 · Ctrl+,'))
-        self.settings_button.clicked.connect(self.open_settings)
-        controls.addWidget(self.settings_button)
-        self.translation_controls=QWidget()
+        self.translation_controls=QWidget();self.translation_controls.setObjectName('translationControls')
         translation_layout=QHBoxLayout(self.translation_controls)
         translation_layout.setContentsMargins(0,0,0,0);translation_layout.setSpacing(8)
         self.translate_button=SwitchButton(tr('翻译'))
         self.translate_button.setAccessibleName(tr('开启或关闭翻译'))
         self.translate_button.setToolTip(tr('控制云端翻译请求，不影响本地转录；关闭时保留已有译文。'))
         translation_layout.addWidget(self.translate_button)
-        self.translation_target=QComboBox();self.translation_target.setEditable(True)
+        self.translation_target=Selector();self.translation_target.setEditable(True)
         self.translation_target.setAccessibleName(tr('翻译目标语言'))
         for value,label in TARGETS:self.translation_target.addItem(tr(label),value)
-        self.translation_target.setMinimumWidth(108);self.translation_target.setMaximumWidth(150)
+        self.translation_target.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.translate_button.set_compact(True)
         self.translation_target.setToolTip(tr('选择或输入目标语言；保存后用于新请求，已完成译文不会自动重译。'))
         translation_layout.addWidget(self.translation_target)
         self.sync_translation_controls()
         self.translate_button.toggled.connect(self.change_translation_controls)
         self.translation_target.activated.connect(self.change_translation_controls)
         self.translation_target.lineEdit().editingFinished.connect(self.change_translation_controls)
-        status_widget=QWidget()
-        top=QHBoxLayout(status_widget);top.setContentsMargins(0,0,0,0);top.setSpacing(8)
-        self.segment_count=QLabel('')
-        self.segment_count.setObjectName('muted')
-        self.start=QPushButton(tr('开始收音'))
-        self.start.setObjectName('primary')
-        self.start.setMinimumWidth(112)
-        self.start.setEnabled(False)
-        self.start.clicked.connect(self.toggle)
-        top.addWidget(self.start)
-        self._header_compact=False
-        self.header=WorkspaceHeader(title_group,controls_widget,status_widget,selection=self.asr_selection,
-            translation=self.translation_controls,configure=self.configure_header)
-        if getattr(self,'_pending_header_style',''):self.header.setStyleSheet(self._pending_header_style)
-        main.addWidget(self.header)
-        self.meter=QProgressBar()
-        self.meter.setRange(0,100)
-        self.meter.setValue(0)
-        self.meter.setTextVisible(False)
-        self.meter.setFixedHeight(3)
-        main.addWidget(self.meter)
-        self.more_rows=QPushButton(tr('显示更早的字幕'))
-        self.more_rows.setObjectName('quietButton')
-        self.more_rows.clicked.connect(self.load_more_rows)
-        self.more_rows.hide()
-        main.addWidget(self.more_rows,0,Qt.AlignmentFlag.AlignLeft)
-        self.browser=CaptionView()
-        self.browser.setOpenExternalLinks(False)
-        self.browser.followChanged.connect(self.on_caption_follow_changed)
-        self.browser.verticalScrollBar().valueChanged.connect(self.on_caption_scrolled)
-        self._loading_older=False
-        # The two visibility toggles float over the caption area's top corner.
-        self.visibility_overlay=QWidget(self.browser);self.visibility_overlay.setObjectName('captionVisibility')
-        overlay_row=QHBoxLayout(self.visibility_overlay)
-        overlay_row.setContentsMargins(8,4,8,0);overlay_row.setSpacing(14)
-        self.collapse_button=QPushButton(tr('折叠'))
-        self.collapse_button.setObjectName('quietButton')
-        self.collapse_button.setToolTip(tr('折叠或展开顶部控制栏'))
-        self.collapse_button.clicked.connect(self.toggle_header)
-        overlay_row.addWidget(self.collapse_button)
-        self.hide_source=QCheckBox(tr('原文'));self.hide_translation=QCheckBox(tr('译文'))
-        self.show_timestamp_box=QCheckBox(tr('时间戳'))
+        self.visibility_controls=QWidget();self.visibility_controls.setObjectName('captionVisibility')
+        overlay_row=QHBoxLayout(self.visibility_controls)
+        overlay_row.setContentsMargins(0,0,0,0);overlay_row.setSpacing(14)
+        self.hide_source=VisibilityCheck(tr('原文'));self.hide_translation=VisibilityCheck(tr('译文'))
+        self.show_timestamp_box=VisibilityCheck(tr('时间戳'))
         for control in (self.hide_source,self.hide_translation):
             control.setToolTip(tr('同时控制主页历史字幕和桌面字幕；缺少译文时自动保留原文。'))
             control.toggled.connect(self.change_caption_visibility);overlay_row.addWidget(control)
         self.show_timestamp_box.setToolTip(tr('显示或隐藏主页历史字幕中的时间戳。'))
         self.show_timestamp_box.toggled.connect(self.change_caption_visibility);overlay_row.addWidget(self.show_timestamp_box)
         self.sync_caption_visibility()
-        self.browser.installEventFilter(self)
-        self.place_visibility_overlay()
-        main.addWidget(self.browser,1)
-        bottom=QWidget()
-        bottom_layout=QVBoxLayout(bottom)
-        bottom_layout.setContentsMargins(0,0,0,0);bottom_layout.setSpacing(4)
-        preview=QFrame()
-        preview.setObjectName('preview')
-        self.preview_frame=preview
-        preview_layout=QVBoxLayout(preview)
-        self.preview_layout=preview_layout
-        preview_layout.setContentsMargins(12,6,12,6)
-        caption=QLabel(tr('实时预览'))
-        caption.setObjectName('eyebrow')
-        preview_layout.addWidget(caption)
-        self.partial=QTextBrowser()
-        self.partial.setPlainText(tr('点击开始收音。'))
-        self.partial.setFrameShape(QFrame.Shape.NoFrame)
-        self.partial.document().setDocumentMargin(0)
-        self.partial.setMinimumHeight(32)
-        self.partial.setMaximumHeight(240)
-        preview_layout.addWidget(self.partial)
-        bottom_layout.addWidget(preview)
+        self.header=WorkspaceHeader(self.asr_selection,self.translation_controls,self.visibility_controls)
+        header_row=self.header_row=QHBoxLayout()
+        header_row.setSpacing(6)
+        header_row.addWidget(self.header,1)
+        header_row.addWidget(self.collapse_button,0,Qt.AlignmentFlag.AlignTop)
+        sheet.addLayout(header_row)
+        self.header_line=self.separator()
+        sheet.addWidget(self.header_line)
+        self.more_rows=QPushButton(tr('显示更早的字幕'))
+        self.more_rows.setObjectName('quietButton')
+        self.more_rows.clicked.connect(self.load_more_rows)
+        self.more_rows.hide()
+        sheet.addWidget(self.more_rows,0,Qt.AlignmentFlag.AlignLeft)
+        self.browser=CaptionView()
+        self.browser.setObjectName('transcriptView')
+        self.browser.setOpenExternalLinks(False)
+        self.browser.followChanged.connect(self.on_caption_follow_changed)
+        self.browser.verticalScrollBar().valueChanged.connect(self.on_caption_scrolled)
+        self._loading_older=False
+        self.pages=QStackedWidget()
+        self.welcome=Welcome()
+        self.pages.addWidget(self.welcome)
+        self.pages.addWidget(self.browser)
+        sheet.addWidget(self.pages,1)
+        self.build_capture_bar(sheet)
+        outer.addWidget(self.track_panel)
+        self.state=QLabel(tr('正在准备 NPU…'))
+        self.state.setObjectName('eyebrow')
+        self.state.setMaximumWidth(280)
+        self.state.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Preferred)
         self.footer=QFrame();self.footer.setObjectName('workspaceFooter')
-        footer=QHBoxLayout(self.footer);footer.setContentsMargins(0,0,0,0);footer.setSpacing(8)
+        footer=QHBoxLayout(self.footer);footer.setContentsMargins(8,0,8,0);footer.setSpacing(8)
         footer.addWidget(self.state)
         self.provider_label=QLabel()
         self.provider_label.setObjectName('muted')
@@ -394,22 +380,22 @@ class Window(QMainWindow):
         self.notice_timer.timeout.connect(self.clear_notice)
         self.diagnostics=QLabel('')
         self.diagnostics.setObjectName('muted')
+        self.diagnostics.setMaximumWidth(236)
         footer.addWidget(self.diagnostics)
-        footer.addWidget(self.segment_count)
-        self.subtitle=QLabel(tr('本地 NPU 转录，云端多语言翻译'))
-        self.subtitle.setObjectName('muted')
-        self.subtitle.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
-        footer.addWidget(self.subtitle)
         self.translation_warning=QLabel(tr('翻译 API 不可用'))
         self.translation_warning.setObjectName('translationWarning')
         self.translation_warning.setAlignment(Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter)
         self.translation_warning.hide();footer.addWidget(self.translation_warning)
-        bottom_layout.addWidget(self.footer)
-        main.addWidget(bottom)
-        split.addWidget(content)
+        self.diagnostics.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Preferred)
+        outer.addWidget(self.footer)
+        for control in self.centralWidget().findChildren(QWidget):
+            if isinstance(control,(QPushButton,QToolButton,QComboBox,QCheckBox)):
+                control.setCursor(Qt.CursorShape.PointingHandCursor)
+        split.addWidget(self.sheet)
         split.setStretchFactor(0,0)
         split.setStretchFactor(1,1)
-        split.setSizes([255,965])
+        split.setSizes([272,938])
+        split.setChildrenCollapsible(False)
         QShortcut(QKeySequence('Ctrl+B'),self,self.toggle_sidebar)
         QShortcut(QKeySequence('Ctrl+E'),self,self.export_current)
         QShortcut(QKeySequence('Ctrl+F'),self,self.open_search)
@@ -420,6 +406,117 @@ class Window(QMainWindow):
         self.refresh_source_summary()
         self.refresh_provider()
         self.render_now()
+
+    @staticmethod
+    def separator():
+        line=QFrame();line.setObjectName('rule');line.setFixedHeight(1)
+        return line
+
+    def build_titlebar(self,main):
+        bar=QFrame();bar.setObjectName('workspaceTitlebar')
+        row=QHBoxLayout(bar);row.setContentsMargins(14,7,14,7);row.setSpacing(10)
+        row.addWidget(BrandMark())
+        wordmark=FittedLabel(tr('实时字幕'))
+        wordmark.setObjectName('brand')
+        row.addWidget(wordmark)
+        row.addSpacing(6)
+        self.new_button=QPushButton(tr('新建字幕'))
+        self.new_button.setObjectName('newSession')
+        self.new_button.clicked.connect(self.new_session_view)
+        row.addWidget(self.new_button)
+        self.sidebar_restore=QPushButton()
+        self.sidebar_restore.setObjectName('panelControl')
+        self.sidebar_restore.setAccessibleName(tr('▶  显示历史列表'))
+        self.sidebar_restore.setToolTip(tr('显示左侧历史列表 · Ctrl+B'))
+        self.sidebar_restore.clicked.connect(lambda:self.set_sidebar_visible(True))
+        self.sidebar_restore.hide()
+        row.addWidget(self.sidebar_restore)
+        row.addStretch()
+        self.workspace_title=FittedLabel(tr('实时转录'))
+        self.workspace_title.setObjectName('workspaceTitle')
+        self.workspace_title.setTextFormat(Qt.TextFormat.PlainText)
+        row.addWidget(self.workspace_title)
+        self.badge=StatusBadge();self.badge.setObjectName('badge')
+        self.badge.setText(tr('NPU 加载中'))
+        row.addWidget(self.badge,0,Qt.AlignmentFlag.AlignVCenter)
+        self.monitor=LiveMonitor()
+        row.addWidget(self.monitor)
+        row.addStretch()
+        self.desktop_button=SwitchButton(tr('桌面字幕'))
+        self.desktop_button.set_compact(True)
+        self.desktop_button.setAccessibleName(tr('桌面字幕显示开关'))
+        self.desktop_button.setToolTip(tr('仅显示或隐藏桌面字幕 · Ctrl+Shift+D；外观与位置在设置 → 桌面字幕'))
+        self.desktop_button.toggled.connect(lambda enabled:self.change_desktop(enabled=enabled))
+        row.addWidget(self.desktop_button)
+        self.export_button=QToolButton()
+        self.export_button.setObjectName('exportAction')
+        self.export_button.setText(tr('导出'))
+        self.export_button.setToolTip(tr('导出当前记录或批量导出多条历史记录；Ctrl+E 快速导出当前记录'))
+        self.export_button.clicked.connect(self.open_export)
+        self.settings_button=QToolButton()
+        self.settings_button.setText(tr('设置'))
+        self.settings_button.setToolTip(tr('打开设置 · Ctrl+,'))
+        self.settings_button.clicked.connect(self.open_settings)
+
+        self.collapse_button=QToolButton()
+        self.collapse_button.setObjectName('panelControl')
+        self.collapse_button.setText(tr('折叠'))
+        self.collapse_button.setToolTip(tr('折叠或展开顶部控制栏')+' · '+tr('字幕轨道'))
+        self.collapse_button.clicked.connect(self.toggle_header)
+        for button in (self.settings_button,self.export_button):
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            row.addWidget(button)
+        self.titlebar=bar
+        bar.installEventFilter(self)
+        main.addWidget(bar)
+
+    def build_capture_bar(self,main):
+        dock=QFrame();dock.setObjectName('captureBar')
+        row=QHBoxLayout(dock);row.setContentsMargins(6,4,0,0);row.setSpacing(10)
+        self.preview_frame=QFrame();self.preview_frame.setObjectName('preview')
+        self.preview_layout=QVBoxLayout(self.preview_frame)
+        self.preview_layout.setContentsMargins(0,0,0,0)
+        preview_heading=QHBoxLayout();preview_heading.setSpacing(7)
+        self.preview_icon=QLabel()
+        preview_heading.addWidget(self.preview_icon)
+        caption=QLabel(tr('实时预览'));caption.setObjectName('previewTitle')
+        preview_heading.addWidget(caption)
+        self.meter=QProgressBar()
+        self.meter.setRange(0,100);self.meter.setValue(0)
+        self.meter.setTextVisible(False);self.meter.setFixedHeight(4)
+        self.meter.setMinimumWidth(26);self.meter.setMaximumWidth(112)
+        preview_heading.addWidget(self.meter,1)
+        preview_heading.addStretch()
+        self.preview_layout.addLayout(preview_heading)
+        self.partial=QTextBrowser()
+        self.partial.setFrameShape(QFrame.Shape.NoFrame)
+        self.partial.document().setDocumentMargin(0)
+        self.partial.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        self.preview_layout.addWidget(self.partial)
+        row.addWidget(self.preview_frame,1)
+        self.subtitle=QLabel()
+        self.subtitle.setObjectName('recordInfo')
+        self.subtitle.setTextFormat(Qt.TextFormat.PlainText)
+        self.subtitle.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+        row.addWidget(self.subtitle,1)
+        # Leave the microphone and stop button accessible even in reading mode.
+        row.addStretch(0)
+        self.source_summary=SourceButton()
+        self.source_summary.setObjectName('sourceButton')
+        self.source_summary.setAccessibleName(tr('选择音频来源'))
+        self.source_summary.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.source_summary.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.source_menu=QMenu(self.source_summary)
+        self.source_menu.aboutToShow.connect(self.populate_source_menu)
+        self.source_summary.setMenu(self.source_menu)
+        row.addWidget(self.source_summary)
+        self.start=QPushButton(tr('开始收音'))
+        self.start.setObjectName('captureAction')
+        self.start.setMinimumWidth(132)
+        self.start.setEnabled(False)
+        self.start.clicked.connect(self.toggle)
+        row.addWidget(self.start)
+        main.addWidget(dock)
 
     def notify(self,text):
         self.notice.setText(text)
@@ -530,62 +627,59 @@ class Window(QMainWindow):
             return
         self.close()
 
-    def _fit_header_button(self,button,extra=14):
-        button.setFixedWidth(button.fontMetrics().horizontalAdvance(button.text())+extra)
-
-    def configure_header(self,mode):
-        compact=mode=='compact';self._header_compact=compact
-        for caption in (self.model_caption,self.language_caption):
-            if caption is not None:caption.setVisible(not compact)
-        self.sidebar_restore.setText(tr('▶  显示历史列表') if not compact else tr('列表'))
-        self.live_model.setMinimumContentsLength(4 if compact else 12)
-        self.live_language.setMinimumContentsLength(4 if compact else 6)
-        lang_w=self.live_language.fontMetrics().horizontalAdvance(tr('中文(普通话)'))+34
-        self.live_language.view().setTextElideMode(Qt.TextElideMode.ElideNone)
-        self.live_language.view().setMinimumWidth(lang_w)
-        if compact:
-            self.live_model.setFixedWidth(118);self.live_language.setFixedWidth(lang_w)
-            self.translation_target.setFixedWidth(86)
-        else:
-            self.live_model.setMinimumWidth(0);self.live_model.setMaximumWidth(16777215)
-            self.live_language.setMinimumWidth(lang_w);self.live_language.setMaximumWidth(16777215)
-            self.translation_target.setMinimumWidth(108);self.translation_target.setMaximumWidth(150)
-        self.translate_button.set_compact(compact);self.desktop_button.set_compact(compact)
-        self.start.setMinimumWidth(0 if compact else 112)
-        self.export_button.setText(tr('导出') if compact else tr('导出  ↗'))
-        if compact:
-            self._fit_header_button(self.export_button)
-            self._fit_header_button(self.settings_button)
-            style=('QWidget#workspaceHeader QToolButton {padding:3px 6px;} '
-                'QWidget#workspaceHeader QComboBox {padding:4px 6px;} '
-                'QWidget#workspaceHeader QPushButton#primary {padding:4px 8px;}')
-            margins=(16,6,16,6)
-        else:
-            for button in (self.export_button,self.settings_button):
-                button.setMinimumWidth(0);button.setMaximumWidth(16777215)
-            style='';margins=(32,8,32,6)
-        header=getattr(self,'header',None)
-        if header is not None:header.setStyleSheet(style)
-        else:self._pending_header_style=style
-        self.main_layout.setContentsMargins(*margins)
+    def style_workspace(self):
+        c=self.colors
+        rail=sidebar_colors(c)
+        for widget,name,color,size in (
+            (self.new_button,'plus',rail['title'],19),(self.files_button,'folder',rail['text'],18),
+            (self.search_all_button,'search_all',rail['muted'],18),
+            (self.sidebar_collapse,'panel_left',rail['muted'],19),(self.sidebar_restore,'panel_left',c['muted'],19),
+            (self.retry_button,'refresh',rail['muted'],17),(self.resegment_button,'split',rail['muted'],17),
+            (self.undo_resegment_button,'undo',rail['muted'],17),
+            (self.export_button,'export',c['accent_text'],17),(self.settings_button,'settings',c['text'],17)):
+            widget.setIcon(icon(name,color))
+            widget.setIconSize(QSize(size,size))
+        self.track_icon.setPixmap(icon('captions',c['accent']).pixmap(19,19))
+        self.search_icon.setIcon(icon('search',rail['muted']))
+        self.history_symbol.setPixmap(icon('history',rail['muted']).pixmap(30,30))
+        self.preview_icon.setPixmap(icon('waveform',c['accent']).pixmap(18,18))
+        self.collapse_button.setIcon(icon('chevron_down' if self.header.isHidden() else 'chevron_up',c['muted']))
+        for index in range(self.live_model.count()):
+            self.live_model.setItemIcon(index,icon('chip',c['accent']))
+        target_width=max(110,min(202,self.translation_target.fontMetrics().horizontalAdvance(tr('简体中文'))+44))
+        for field,width in ((self.live_model,168),(self.live_language,112),(self.translation_target,target_width)):
+            field.setFixedWidth(round(width*min(1.35,max(1,field.fontMetrics().height()/18))))
+            widest=max((field.fontMetrics().horizontalAdvance(field.itemText(i)) for i in range(field.count())),default=0)
+            field.view().setMinimumWidth(max(field.width(),widest+48))
+        self.header.adapt()
         self.refresh_source_summary()
 
     def refresh_source_summary(self):
-        compact=getattr(self,'_header_compact',False)
-        if self.file_queue.active:
-            job=self.file_queue.find(self.file_queue.active)
-            self.source_summary.setText(tr('本地文件') if compact else tr('音频来源：本地文件'))
-            self.source_summary.setToolTip(job['name']+tr('；收音设备选择在文件任务结束后生效'))
-            if compact:self._fit_header_button(self.source_summary,30)
-            return
+        job=self.file_queue.find(self.file_queue.active) if self.file_queue.active else None
         self.source_choices[self.settings['audio_source']['kind']]=dict(self.settings['audio_source'])
         source=self.active_source if self.capturing and self.active_source else self.settings['audio_source']
-        short=tr('桌面音频') if source['kind']=='desktop' else tr('麦克风')
-        self.source_summary.setText(short if compact else tr('音频来源：')+short)
-        if compact:self._fit_header_button(self.source_summary,30)
-        detail=source_label(source)+tr('；点击切换麦克风或桌面音频，具体设备在设置 → 收音设置中选择')
-        if self.capturing and source!=self.settings['audio_source']:detail+=tr('（新选择在下次收音生效）')
+        desktop=source['kind']=='desktop'
+        glyph='monitor' if desktop else 'mic'
+        self.chooser.set_source(self.settings['audio_source']['kind'])
+        self.welcome.set_source(source['kind'])
+        self.source_summary.setIcon(icon('file_audio' if job else glyph,self.colors['text']))
+        self.source_summary.setIconSize(QSize(18,18))
+        self.source_summary.setText(tr('本地文件') if job else (tr('桌面音频') if desktop else tr('麦克风')))
+        if job:
+            detail=job['name']+tr('；收音设备选择在文件任务结束后生效')
+        else:
+            detail=source_label(source)+tr('；点击切换麦克风或桌面音频，具体设备在设置 → 收音设置中选择')
+            if self.capturing and source!=self.settings['audio_source']:detail+=tr('（新选择在下次收音生效）')
         self.source_summary.setToolTip(detail)
+        self.refresh_capture_action()
+
+    def refresh_capture_action(self):
+        busy=bool(self.capturing or self.file_queue.active or self.downloading)
+        if self.start.property('busy')!=busy:
+            self.start.setProperty('busy',busy)
+            self.start.style().unpolish(self.start);self.start.style().polish(self.start)
+        self.start.setIcon(icon('stop' if busy else 'record',self.colors['accent_text']))
+        self.start.setIconSize(QSize(20,20))
 
     def populate_source_menu(self):
         self.source_menu.clear()
@@ -604,7 +698,9 @@ class Window(QMainWindow):
         self.settings['audio_source']=source
         try:save_settings(self.settings)
         except OSError:
-            self.settings['audio_source']=old;self.notify(tr('音频来源未能保存，请检查本机存储空间'));return
+            self.settings['audio_source']=old
+            self.refresh_source_summary()
+            self.notify(tr('音频来源未能保存，请检查本机存储空间'));return
         self.refresh_source_summary()
         self.notify((tr('已选择')+source_label(source))+tr('；')+(tr('下次收音生效') if self.capturing else tr('点击开始收音即可使用')))
 
@@ -669,11 +765,12 @@ class Window(QMainWindow):
         apply_theme(QApplication.instance(),self.colors,t)
         font=make_font(t,'ui',t['ui_size'])
         if self.browser.document().defaultFont()!=font:self.browser.document().setDefaultFont(font)
-        self.main_layout.setContentsMargins(t['content_margin'],min(12,t['content_margin']),t['content_margin'],6)
-        self.main_layout.setSpacing(t['layout_gap'])
-        self.sidebar_layout.setSpacing(max(4,t['layout_gap']-3))
-        self.actions_layout.setSpacing(max(4,min(8,t['layout_gap']//2)))
-        self.preview_layout.setSpacing(4)
+        margin=max(6,t['content_margin']-5)
+        self.main_layout.setContentsMargins(margin,8,margin,4)
+        self.main_layout.setSpacing(max(3,t['layout_gap']-3))
+        self.sidebar_layout.setSpacing(max(4,t['layout_gap']-2))
+        self.preview_layout.setSpacing(5)
+        self.style_workspace()
         self.notice.setStyleSheet(f'color:{self.colors["success"]};padding:0;')
         self.translation_warning.setStyleSheet(f'color:{self.colors["warning"]};padding:0;')
         self.render_now(force=force)
@@ -702,6 +799,7 @@ class Window(QMainWindow):
         index=self.translation_target.findData(target)
         if index>=0:self.translation_target.setCurrentIndex(index)
         else:self.translation_target.setEditText(target)
+        self.translation_target.lineEdit().setCursorPosition(0)
         self.translate_button.blockSignals(False);self.translation_target.blockSignals(False)
 
     def change_translation_controls(self,*_):
@@ -785,6 +883,9 @@ class Window(QMainWindow):
 
     def refresh_sessions(self):
         records=self.history.sessions(self.search.text(),self.session_limit)
+        self.history_pages.setCurrentWidget(self.sessions if records else self.no_history)
+        if not records:
+            self.history_hint.setText(tr('没有匹配的记录') if self.search.text().strip() else tr('暂无历史记录'))
         ids=[record['id'] for record in records]
         old_ids=[self.sessions.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.sessions.count())]
         scroll=self.sessions.verticalScrollBar().value()
@@ -972,6 +1073,7 @@ class Window(QMainWindow):
     def set_state(self,text):
         """Ready needs no label; every other message sits in the footer."""
         self.state.setText(text)
+        if len(text)>40:self.state.setToolTip(text)
         self.state.setVisible(text!=tr('准备就绪'))
 
     def restart_application(self):
@@ -998,11 +1100,12 @@ class Window(QMainWindow):
         reading=self.reading_mode()
         if getattr(self,'_reading_mode',None)==reading:return
         self._reading_mode=reading
+        self.subtitle.setVisible(reading)
         # Header controls (model, language, audio source, desktop captions) stay
         # visible in every mode; only the bottom live preview and meter hide.
         for widget in (self.preview_frame,self.meter):
             widget.setVisible(not reading)
-        self.header.layout_mode=None;self.header.adapt()
+        self.header.adapt()
 
     def session_settled(self,sid):
         """True when neither new captions nor pending translations can still arrive."""
@@ -1018,18 +1121,28 @@ class Window(QMainWindow):
     def toggle_header(self):
         visible=not self.header.isVisible()
         self.header.setVisible(visible)
+        # Keep the expand action reachable when the options row is hidden.
+        if visible:
+            self.header_row.addWidget(self.collapse_button,0,Qt.AlignmentFlag.AlignTop)
+        else:
+            self.titlebar.layout().insertWidget(self.titlebar.layout().indexOf(self.settings_button),self.collapse_button)
+        self.collapse_button.show()
+        self.header_line.setVisible(visible)
+        self.track_panel.setVisible(visible)
         self.collapse_button.setText(tr('折叠') if visible else tr('展开'))
-
-    def place_visibility_overlay(self):
-        overlay=self.visibility_overlay
-        overlay.adjustSize()
-        overlay.move(max(0,self.browser.width()-overlay.width()-12),6)
-        overlay.raise_()
+        self.collapse_button.setIcon(icon('chevron_up' if visible else 'chevron_down',self.colors['muted']))
 
     def eventFilter(self,watched,event):
-        if watched is self.browser and event.type()==QEvent.Type.Resize:
-            self.place_visibility_overlay()
+        if watched is getattr(self,'titlebar',None) and event.type()==QEvent.Type.Resize:
+            mode=(Qt.ToolButtonStyle.ToolButtonIconOnly if watched.width()<990
+                  else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            for button in (self.export_button,self.settings_button):
+                button.setToolButtonStyle(mode)
         return super().eventFilter(watched,event)
+
+    def seek_caption(self,ident):
+        if not self.browser.reveal_row(ident):
+            self.notify(tr('目标字幕已被删除，无法定位'))
 
     def on_caption_scrolled(self,value):
         """Prepend older rows while a paused reader approaches the top."""
@@ -1049,6 +1162,7 @@ class Window(QMainWindow):
                 older=self.history.rows_before(sid,min(seqs),300)
                 if older:
                     self.browser.request_rebase()
+                    self.track.set_segments(older+visible,self.settings)
                     self.browser.set_captions(older+visible,self.colors,dict(self.settings,**self.appearance),
                         reset=False,rebase=True)
                     self._caption_session=sid
@@ -1067,6 +1181,16 @@ class Window(QMainWindow):
         self.row_limit=100
         self.retry_button.setEnabled(True)
         self.render()
+
+    def choose_audio(self):
+        if self.closing:return
+        self.open_files()
+        self.file_dialog.choose_files()
+
+    def queue_audio(self,paths):
+        if self.closing or not paths:return
+        self.open_files()
+        self.file_dialog.add_paths(paths)
 
     def open_files(self):
         if self.closing:return
@@ -1132,7 +1256,7 @@ class Window(QMainWindow):
         elif kind=='done':
             self.history.finish(sid);self.file_queue.update(ident,kind,value)
             self.last_partial='';self.start.setText(tr('开始收音'));self.start.setEnabled(self.ready and not self.closing)
-            self.new_button.setText(tr('＋  新建字幕'));self.meter.setValue(0);self.refresh_source_summary()
+            self.new_button.setText(tr('新建字幕'));self.meter.setValue(0);self.refresh_source_summary()
             if not self.closing:
                 self.set_state(tr(FILE_LABELS.get(value['status'],'文件任务已结束'))+' · '+job['name'])
                 self.state.setToolTip(tr(value.get('error','')))
@@ -1188,6 +1312,9 @@ class Window(QMainWindow):
         if kind=='file_event':
             self.on_file_event(value);return
         if kind=='download':
+            if not self.downloading:
+                self._badge_before_download=self.badge.text()
+                self.badge.setText(tr('NPU 加载中'))
             self.downloading=True;self.start.setText(tr('取消下载'));self.start.setEnabled(True)
             total=max(1,value['total']);percent=min(100,int(value['completed']*100/total))
             verb=tr('校验') if value['stage'] in ('verify','verified') else tr('下载')
@@ -1196,6 +1323,7 @@ class Window(QMainWindow):
             self.meter.setValue(percent)
             self.diagnostics.setText(tr('模型 {0:.1f} / {1:.1f} MB').format(value["completed"]/1048576, total/1048576))
         elif kind=='download_done':
+            if self.downloading:self.badge.setText(self._badge_before_download)
             self.downloading=False;self.meter.setValue(0)
             self.start.setText(tr('取消文件转录') if self.file_queue.active else (tr('停止收音') if self.capturing else tr('开始收音')))
             self.start.setEnabled((self.ready or bool(self.file_queue.active)) and not self.closing)
@@ -1206,10 +1334,11 @@ class Window(QMainWindow):
             self.set_state(value)
         elif kind=='ready':
             self.ready=True
-            self.badge.setText(tr('NPU 就绪'))
+            deferred=isinstance(value,dict) and value.get('deferred')
+            self.badge.setText(tr('准备就绪') if deferred else tr('NPU 就绪'))
             self.set_state(tr('准备就绪'))
             self.state.setToolTip('')
-            self.partial.setText(tr('点击开始收音。'))
+            self.partial.setText(tr('等待收音…'))
             self.start.setEnabled(True)
             if isinstance(value,dict) and value.get('load_error'):
                 self.set_state(tr('模型加载失败 · 可点击开始收音重试，或在设置中切换模型'))
@@ -1224,12 +1353,16 @@ class Window(QMainWindow):
                 self.toggle()
             self.file_queue.set_available(bool(self.worker) and not self.capturing and not self.closing)
         elif kind=='listening':
+            self.monitor.begin()
+            self.refresh_capture_action()
             self.set_state(tr('●  正在收音'))
             self.state.setToolTip('')
             self.badge.setText(tr('NPU 识别中'))
             self.partial.setText(tr('正在聆听…'))
         elif kind=='level':
-            if not self._in_tray:self.meter.setValue(value)
+            if not self._in_tray:
+                self.monitor.push_level(value)
+                self.meter.setValue(value)
         elif kind=='partial':
             self.last_partial=value['text']
             self.update_partial()
@@ -1255,13 +1388,14 @@ class Window(QMainWindow):
             self.diagnostics.setText(tr('NPU {0:.0f} ms · 增益 {1:+.1f} dB').format(value["infer_ms"], value.get("gain_db",0))+level)
             self.diagnostics.setToolTip(self.diagnostics.text())
         elif kind=='stopped':
+            self.monitor.end()
             self.capturing=False
             self.drafts.entries={k:r for k,r in self.drafts.entries.items() if k[0]!=self.current_session or r['final_id']}
             self.refresh_source_summary()
             self.history.finish(self.current_session)
             self.start.setEnabled(self.ready and not self.closing)
             self.start.setText(tr('开始收音'))
-            self.new_button.setText(tr('＋  新建字幕'))
+            self.new_button.setText(tr('新建字幕'))
             self.meter.setValue(0)
             self.last_partial=''
             if not self.state.text().startswith((tr('错误'),tr('下载已取消'))):self.set_state(tr('已停止'))
@@ -1275,6 +1409,8 @@ class Window(QMainWindow):
             self.set_state(tr('错误 · ')+summary[:85]+('…' if len(summary)>85 else ''))
             self.state.setToolTip(detail)
             self.notify(summary[:100]);self.notice.setToolTip(detail)
+        if kind in ('download','download_done','download_cancelled'):
+            self.refresh_capture_action()
         if kind in ('ready','listening','stopped','error','download','download_done','download_cancelled'):self.sync_tray()
 
     def update_partial(self):
@@ -1292,7 +1428,7 @@ class Window(QMainWindow):
         elif self.capturing or self.file_queue.active:
             text=tr('正在查看历史。实时收音和自动保存仍在继续。')
         else:
-            text=tr('已停止收音。') if self.view_session else tr('点击开始收音。')
+            text=tr('已停止收音。') if self.view_session else tr('等待收音…')
         key=(text,self.colors['preview_text'],tuple((k,v) for k,v in t.items() if k.startswith('preview_')))
         if key==self._partial_key:return
         self._partial_key=key
@@ -2113,19 +2249,21 @@ class Window(QMainWindow):
         c=self.colors
         sid=self.view_session
         session=self.history.session(sid) if sid else None
-        self.retry_button.setEnabled(bool(session))
+        self.pages.setCurrentWidget(self.browser if session else self.welcome)
+        for button in (self.retry_button,self.resegment_button,self.undo_resegment_button):
+            button.setEnabled(bool(session))
         if not session:
             self._jump=None
             self.refresh_translation_warning()
             self._caption_key=None
             self._caption_session=None
             self.browser.clear_state()
+            self.track.set_segments([])
             self.subtitle.setText(tr('本地 NPU 转录，云端多语言翻译'))
             self.subtitle.setToolTip('')
-            key=tuple(sorted(c.items()))
-            if self._empty_key!=key:
-                self._empty_key=key
-                self.browser.setHtml(tr('<div style="margin-top:85px;text-align:center"><p style="font-size:54px;color:{0}">◌</p><p style="font-size:23px;color:{1}">准备好开始了</p><p style="color:{2};font-size:14px">在顶部选择音频来源，点击开始收音。<br><br>原文在上，译文在下，历史自动保存。</p></div>').format(c["accent"], c["heading"], c["muted"]))
+            if self._empty_key is None:
+                self._empty_key=True
+                self.browser.setPlainText(tr('准备好开始了'))
             self.segment_count.setText('')
             self.more_rows.hide()
             # Batch export remains reachable even with no active/current
@@ -2155,6 +2293,8 @@ class Window(QMainWindow):
                 self._caption_session=sid
                 self.browser.consume_rebase()
                 self.browser.set_captions(rows,c,dict(self.settings,**self.appearance),reset=True)
+                self.track.set_segments(rows,self.settings)
+                self.track.set_position(target['start_ms'])
                 if not self.browser.reveal_row(jump['id']):
                     self.notify(tr('已打开记录，但目标字幕当前不可见'))
                 self.update_partial()
@@ -2192,6 +2332,9 @@ class Window(QMainWindow):
             if seqs:self.more_rows.setVisible(min(seqs)>1)
         self._caption_session=sid
         self.browser.set_captions(rows,c,dict(self.settings,**self.appearance),reset=reset,rebase=rebase)
+        self.track.set_segments(rows,self.settings)
+        if rows and self.browser.following and sid==self.current_session and (self.capturing or self.file_queue.active):
+            self.track.set_position(rows[-1]['start_ms'])
         self.update_partial()
 
     def changeEvent(self,event):
@@ -2232,6 +2375,10 @@ class Window(QMainWindow):
         else:
             self.closing=True
             self.file_batches.stop();self.file_batches.wait(1000)
+            if self.file_dialog:
+                self.file_dialog.close()
+                self.file_dialog.deleteLater()
+                self.file_dialog=None
             if self.search_dialog:self.search_dialog.close()
             for dialog in list(self.review_dialogs.values()):dialog.close()
             self.desktop.shutdown()
@@ -2267,7 +2414,8 @@ def main():
         if activate_existing():return 0
         QMessageBox.information(None,tr('实时字幕'),tr('程序正在运行或启动中，请点击系统托盘图标恢复窗口；退出后可重新打开。'))
         return 0
-    window=Window('--autostart' in sys.argv,start_workers='--ui-test' not in sys.argv)
+    window=Window('--autostart' in sys.argv,start_workers='--ui-test' not in sys.argv,
+                  defer_model='--defer-model' in sys.argv)
     from instance_activation import InstanceActivation
     activation=InstanceActivation(window)
     window.exited.connect(activation.close);window.exited.connect(application.quit)

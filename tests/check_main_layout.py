@@ -10,7 +10,8 @@ sys.path.insert(0,str(root/'src'));sys.path.insert(0,str(root/'tools'))
 from PySide6.QtCore import Qt,QTimer,QEventLoop,QCoreApplication,QEvent,QPoint
 from PySide6.QtWidgets import QApplication,QFrame,QPushButton,QMessageBox,QInputDialog,QDialog
 from PySide6.QtTest import QTest
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtGui import QFontDatabase,QDragEnterEvent,QDropEvent
+from PySide6.QtCore import QUrl,QMimeData,QPointF
 from storage import DATA,default_settings,load_settings,save_settings
 from translation import Translator
 from history_row import HistoryRow
@@ -39,6 +40,53 @@ assert w.partial.height()==40
 assert w.retry_button.mapTo(w,QPoint()).x()<w.width()/3
 assert w.partial.mapTo(w,QPoint()).y()>w.height()*.7
 
+# The empty state must yield to real captions. Collapsing options cannot hide
+# the capture/stop action or prevent restoring a collapsed sidebar.
+assert w.welcome.isVisible() and not w.browser.isVisible()
+assert w.no_history.isVisible() and w.badge.text()=='NPU 就绪'
+w.collapse_button.click();w.sidebar_collapse.click();settle()
+assert not w.header.isVisible() and not w.header_line.isVisible()
+assert not w.track_panel.isVisible() and w.collapse_button.isVisible()
+assert all(control.isVisible() for control in (w.sidebar_restore,w.source_summary,w.start))
+w.sidebar_restore.click();w.collapse_button.click();settle()
+assert w.header.isVisible() and w.sidebar_frame.isVisible()
+w.on_event('download',{'model':'demo','file':'test.bin','completed':20,'total':100,'stage':'download'})
+assert w.start.property('busy') and w.meter.value()==20 and w.badge.text()!='NPU 就绪'
+w.on_event('download_done',{});w.on_event('ready',{})
+assert not w.start.property('busy') and w.badge.text()=='NPU 就绪'
+
+# Both cards, the quick menu and the preview show the same choice.
+assert w.track_panel.isVisible()
+mic,desktop=w.chooser.group.buttons()
+QTest.mouseClick(desktop,Qt.MouseButton.LeftButton);settle()
+assert desktop.isChecked() and w.welcome.art.glyph=='monitor'
+assert load_settings()['audio_source']['kind']=='desktop' and '桌面音频' in w.source_summary.text()
+mic.setFocus();QTest.keyClick(mic,Qt.Key.Key_Space);settle()
+assert mic.isChecked() and w.welcome.art.glyph=='mic'
+assert load_settings()['audio_source']['kind']=='microphone'
+
+# A drop copies a local path into the regular queue. No media worker is running.
+drop=w.chooser.open_audio
+mime=QMimeData()
+mime.setUrls([QUrl('https://example.invalid/unused.mp3')])
+args=(Qt.DropAction.CopyAction,mime,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier)
+enter=QDragEnterEvent(QPointF(10,10),*args)
+drop.dragEnterEvent(enter);assert not enter.isAccepted()
+sample=Path(temporary.name)/'音频.wav';sample.write_bytes(b'fixture')
+mime.setUrls([QUrl.fromLocalFile(str(sample)),QUrl.fromLocalFile(temporary.name)])
+enter=QDragEnterEvent(QPointF(10,10),*args)
+drop.dragEnterEvent(enter);assert enter.isAccepted() and drop.dragging
+event=QDropEvent(QPointF(10,10),*args)
+drop.dropEvent(event);settle()
+assert event.isAccepted() and event.dropAction()==Qt.DropAction.CopyAction
+assert not drop.dragging and w.file_dialog.isVisible() and sample.is_file()
+assert len(w.file_queue.jobs)==1 and Path(w.file_queue.jobs[0]['path'])==sample
+w.file_queue.remove(w.file_queue.jobs[0]['id']);w.file_dialog.close();settle()
+w.on_event('listening',{});w.on_event('level',44);settle()
+assert w.monitor.isVisible() and w.monitor._timer.isActive() and w.monitor._levels[-1]==44
+w.on_event('stopped',None);settle()
+assert w.monitor.isHidden() and not w.monitor._timer.isActive() and not w.monitor._levels
+
 # Quick source menu remembers explicit devices, persists, and leaves active capture alone.
 w.settings['audio_source']={'kind':'microphone','device':'Fixture microphone'};w.refresh_source_summary()
 w.populate_source_menu();assert [a.text() for a in w.source_menu.actions()][:2]==['麦克风','桌面音频']
@@ -62,6 +110,15 @@ ids=[w.history.create_session('Synthetic history '+str(n),w.profile()) for n in 
 for sid in ids:w.history.add(sid,'Isolated fixture.',0,1000,status='disabled')
 w.view_session=ids[0];w.current_session=ids[0];w.refresh_sessions();w.render_now();settle()
 assert len(w.history_rows)==15
+assert w.browser.isVisible() and not w.welcome.isVisible() and w.sessions.isVisible()
+first=w.history.rows(ids[0])[0]['id']
+clicked=[];w.track.seekRequested.connect(clicked.append)
+QTest.mouseClick(w.track,Qt.MouseButton.LeftButton,pos=QPoint(32,54));settle()
+assert clicked==[first] and w.browser._last_reveal_key==first and not w.browser.following
+w.hide_source.click();settle()
+assert not w.track._clips[0][3]
+w.hide_source.click();settle()
+assert w.track._clips[0][3]==('Isolated fixture.',)
 row=w.history_rows[ids[1]][1]
 QTest.mouseClick(row,Qt.MouseButton.LeftButton,pos=QPoint(12,14));settle();assert w.view_session==ids[1]
 reuse={sid:id(pair[1]) for sid,pair in w.history_rows.items()}

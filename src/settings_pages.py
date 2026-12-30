@@ -1,6 +1,8 @@
 """Persistent settings pages with compact, searchable category navigation."""
 from i18n import tr
-from PySide6.QtCore import Qt,Signal
+from studio_icons import icon
+from PySide6.QtCore import QEvent,QSize,Qt,Signal
+from PySide6.QtGui import QIcon,QPalette
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QLineEdit,QListWidget,QListWidgetItem,
     QStackedWidget,QLabel,QSizePolicy,QToolButton)
 
@@ -16,6 +18,12 @@ PAGE_INFO={
     '后台与托盘':(tr('窗口与后台'),tr('关闭或最小化时隐藏任务栏窗口，后台任务继续运行。'),tr('托盘 后台 任务栏 关闭 最小化 隐藏 恢复 退出')),
 }
 
+PAGE_ICONS={
+    '收音设置':'mic', '翻译服务':'languages', '接口高级参数':'settings',
+    '桌面字幕':'captions', '后台与托盘':'monitor', '工作台字体':'split',
+    '工作台配色':'panel_left', '存储与配置':'folder',
+}
+
 
 class SettingsPages(QWidget):
     currentChanged=Signal(int)
@@ -23,9 +31,16 @@ class SettingsPages(QWidget):
         super().__init__(parent);self.pages=[];self.order=[];self._ready=False
         row=QHBoxLayout(self);row.setContentsMargins(0,0,0,0);row.setSpacing(18)
         side=QWidget();side.setFixedWidth(184);column=QVBoxLayout(side);column.setContentsMargins(0,0,0,0)
-        self.search=QLineEdit();self.search.setPlaceholderText(tr('查找设置…'));self.search.setClearButtonEnabled(True)
+        column.setSpacing(10)
+        self.search=QLineEdit();self.search.setObjectName('settingsSearch')
+        self.search.setPlaceholderText(tr('查找设置…'));self.search.setClearButtonEnabled(True)
+        self.search_action=self.search.addAction(QIcon(),QLineEdit.ActionPosition.LeadingPosition)
+        self.search_action.setText(tr('搜索设置分类'))
+        self.search_action.triggered.connect(lambda:self.search.setFocus())
         self.search.setAccessibleName(tr('搜索设置分类'));column.addWidget(self.search)
         self.navigation=QListWidget();self.navigation.setObjectName('settingsNavigation')
+        self.navigation.setIconSize(QSize(17,17))
+        self.navigation.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         column.addWidget(self.navigation,1)
         self.no_results=QLabel(tr('未找到相关分类'));self.no_results.setObjectName('muted');self.no_results.hide();column.addWidget(self.no_results)
@@ -44,7 +59,30 @@ class SettingsPages(QWidget):
 
     def finalize(self,titles):
         self.order=[next(i for i,(_,name) in enumerate(self.pages) if name==title) for title in titles]
+        self._refresh_icons()
         self._ready=True;self.rebuild_navigation();self._changed(self.currentIndex())
+
+    def _refresh_icons(self):
+        palette=self.palette()
+        muted=palette.color(QPalette.ColorRole.PlaceholderText)
+        selected=palette.color(QPalette.ColorRole.HighlightedText)
+        self.search_action.setIcon(icon('search',muted))
+        self._icons=[]
+        for _,title in self.pages:
+            name=PAGE_ICONS[title]
+            glyph=icon(name,muted)
+            highlight=icon(name,selected)
+            for size in highlight.availableSizes():
+                glyph.addPixmap(highlight.pixmap(size),QIcon.Mode.Selected)
+            self._icons.append(glyph)
+        for row in range(self.navigation.count()):
+            item=self.navigation.item(row)
+            item.setIcon(self._icons[item.data(Qt.ItemDataRole.UserRole)])
+
+    def changeEvent(self,event):
+        super().changeEvent(event)
+        if event.type()==QEvent.Type.PaletteChange and getattr(self,'_ready',False):
+            self._refresh_icons()
 
     def rebuild_navigation(self,*_):
         if not self._ready:return
@@ -54,7 +92,7 @@ class SettingsPages(QWidget):
             _,title=self.pages[index];category,description,keywords=PAGE_INFO[title]
             haystack=(category+' '+title+' '+tr(title)+' '+description+' '+keywords).casefold()
             if query and query not in haystack:continue
-            item=QListWidgetItem(tr(title));item.setData(Qt.ItemDataRole.UserRole,index);item.setToolTip(description)
+            item=QListWidgetItem(self._icons[index],tr(title));item.setData(Qt.ItemDataRole.UserRole,index);item.setToolTip(description)
             self.navigation.addItem(item);matches+=1
             if index==selected:self.navigation.setCurrentItem(item)
         self.navigation.blockSignals(False);self.no_results.setVisible(not matches)
