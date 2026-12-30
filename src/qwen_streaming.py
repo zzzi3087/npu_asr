@@ -50,6 +50,7 @@ class QwenRecognizer:
         self.prefix=StablePrefix(progressive_limit,progressive_interval) if progressive else None
         self.agc=DynamicGain(agc);self.gain_provider=gain_provider;self._last_config=agc
         self.clock=0;self.base=0;self.size=0;self.active=False;self.silence=0;self.speech_run=0
+        self.gain=1.
         self.pre=deque(maxlen=16);self.storage=np.empty(engine.max_samples+160000,np.float32)
         self.last_infer=0;self.last_preview='';self.latest=None;self.latest_size=0
         self.interval_samples=_requested_samples(interval)
@@ -66,9 +67,19 @@ class QwenRecognizer:
         # Latest agreement tail. Text-only models can expose all recognized
         # text here while TextAssembler is still empty.
         self.gate_preview=''
+        self._last_committed_end_ms=-1
+        self._last_committed_tail=()
     def push(self,block):
-        probability=self.vad(block*quiet_gain(block,maximum=64.)) if self.quiet else self.vad(block)
-        speech=probability>=(.20 if self.active else .32)
+        if self.quiet:
+            desired=quiet_gain(block)
+            # Smooth increases in gain; reduce immediately to prevent clipping.
+            # Matches Recognizer.push() so quiet far-field lectures keep clean VAD contrast.
+            self.gain=min(desired,self.gain*.75+desired*.25)
+            probability=self.vad(block*self.gain)
+            speech=probability>=(.20 if self.active else .32)
+        else:
+            probability=self.vad(block)
+            speech=probability>=.4
         if self.gain_provider:
             config=self.gain_provider()
             if config is not self._last_config:self.agc.configure(config);self._last_config=config
@@ -99,8 +110,57 @@ class QwenRecognizer:
     def append(self,block):
         if self.size+len(block)>len(self.storage):raise RuntimeError(tr('音频积压超过窗口，停止以避免丢音'))
         self.storage[self.size:self.size+len(block)]=block;self.size+=len(block)
+    def _dedup_overlap_prefix(self,event):
+        """Trim duplicated leading words when Qwen's rolling window overlaps backward."""
+        text=(event.get('text') or '').strip()
+        start_ms=int(event.get('audio_start_ms',0))
+        if not text or self._last_committed_end_ms<0 or start_ms>=self._last_committed_end_ms-150:
+            return event
+        raw_words=text.split()
+        norm_cur=[normalized(w) for w in raw_words]
+        prev=self._last_committed_tail
+        if not prev or not norm_cur:
+            return event
+        # Exact suffix-of-prev == prefix-of-cur (>= 2 words) or contained short echo.
+        best_k=0
+        max_k=min(len(prev),len(norm_cur))
+        for k in range(max_k,1,-1):
+            if prev[-k:]==tuple(norm_cur[:k]):
+                best_k=k;break
+        if best_k==0 and len(norm_cur)<=10:
+            # Also handle slight stutter/insertion overlap inside previous 12-word tail.
+            prev_text=set(prev)
+            if sum(1 for w in norm_cur if w in prev_text)/len(norm_cur)>=0.8:
+                return None
+            # Check substring match starting within prev tail (e.g. "we care about quantum field...").
+            for start_i in range(len(prev)):
+                for k in range(min(len(prev)-start_i,len(norm_cur)),2,-1):
+                    if prev[start_i:start_i+k]==tuple(norm_cur[:k]):
+                        best_k=k;break
+                if best_k:break
+        if best_k>=len(raw_words):
+            return None
+        if best_k>0:
+            trimmed=' '.join(raw_words[best_k:]).strip()
+            if not trimmed:return None
+            updated=dict(event,text=trimmed)
+            if updated['text'] and updated['text'][0].islower():
+                updated['text']=updated['text'][0].upper()+updated['text'][1:]
+            return updated
+        return event
+
     def commit(self,event):
-        self.emit('committed',dict(event,asr_model=self.engine.model_id))
+        cleaned=self._dedup_overlap_prefix(event)
+        if cleaned is None:
+            return
+        text=(cleaned.get('text') or '').strip()
+        end_ms=int(cleaned.get('audio_end_ms',0))
+        if text:
+            tail=[normalized(w) for w in text.split() if normalized(w)]
+            if tail:
+                self._last_committed_tail=tuple(tail[-16:])
+                self._last_committed_end_ms=max(self._last_committed_end_ms,end_ms)
+        self.emit('committed',dict(cleaned,asr_model=self.engine.model_id))
         # Only a real final segment resets the monotonic delivery clock.
         self.delivery.note_committed()
     def pending_text(self):

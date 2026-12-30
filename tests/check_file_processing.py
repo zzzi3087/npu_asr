@@ -16,7 +16,7 @@ with TemporaryDirectory(prefix='captions-media-test-') as temp:
     quiet=root/'quiet.wav';sf.write(quiet,.008*np.sin(2*np.pi*440*clock),rate,subtype='FLOAT')
     before=hashlib.sha256(quiet.read_bytes()).hexdigest();info=probe(quiet,cancel)
     stats=analyze(quiet,info,{'normalize':True},cancel,noop)
-    assert stats['lufs']<-40 and stats['gain_db']>15 and stats['gain_db']<=24,stats
+    assert stats['lufs']<-40 and stats['gain_db']>15 and stats['gain_db']<=32,stats
     pcm=prepare(quiet,root,stats,cancel,noop);samples,prepared_rate=sf.read(pcm)
     assert prepared_rate==16000 and samples.ndim==1 and len(samples)==64000 and np.max(np.abs(samples))<.8
     assert hashlib.sha256(quiet.read_bytes()).hexdigest()==before

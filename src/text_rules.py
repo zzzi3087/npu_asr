@@ -13,7 +13,7 @@ SENTENCE_END_ABBREVIATIONS=frozenset('etc u.s u.k ph.d a.m p.m inc ltd co corp s
 EXTRA_ABBREVIATIONS=frozenset({'bzw','usw','abb','nr','z.b','u.a','d.h','sra','srta','mme','mlle','p.ej','т.е','т.д','рис'})
 # Genuine dangling endings only — never block legitimate sentence closers
 # like 'more', 'less', 'so', 'just', 'very', 'also', 'not' (e.g. 'I think so.').
-DANGLING=frozenset(('a an the of to for with from at by in on into onto about over under between through and or but because if when while although whether which that whose than as this these those my your his her our their would could should will can may might must is are was were am be been being has have had do does did per plus minus times aged approximately roughly equals').split())
+DANGLING=frozenset(("a an the of to for with from at by in on into onto about over under between through and or but because if when while although whether which that whose than as this these those my your his her our their would could should will can may might must is are was were am be been being has have had do does did per plus minus times aged approximately roughly equals it's that's there's here's he's she's we're they're you're i'm i've we've they've you've i'll we'll they'll you'll he'll she'll it'll i'd we'd they'd you'd he'd she'd it'd let's").split())
 STARTERS=frozenset('i you he she it we they this that these those there here however meanwhile therefore furthermore finally now then well yes no okay ok but and so'.split())
 STARTERS|=frozenset('il le la les un une nous vous ils elles ce cette cela es wir sie das der die ich dies el los las esto eso una yo él ella ellos ellas eu ele ela os as isso questo questa noi voi loro это он она они мы вы я αυτό αυτή εμείς det vi'.split())
 LANGUAGE_TAILS={
@@ -176,7 +176,7 @@ def rule_language(text,language='auto'):
     return 'generic'
 
 
-def dangling_tail(tokens,language):
+def dangling_tail(tokens,language,*,is_question=False,has_period=False):
     last=tokens[-1]
     tails=DANGLING if language=='English' else LANGUAGE_TAILS.get(language,())
     if last not in tails:return False
@@ -186,9 +186,14 @@ def dangling_tail(tokens,language):
     # Verb-final subordinate clauses are complete, unlike "Die Probe ist ...".
     if language in VERB_FINAL and last in {'ist','sind','is','zijn'}:
         if len(tokens)>=5 and any(word in VERB_FINAL[language] for word in tokens[:-2]):return False
-    # Stranded prepositions/auxiliaries in questions and embedded wh-clauses.
-    if language=='English' and last in {'is','are','was','were','be','for','to','from','with','about','at','in','on','of'}:
-        if len(tokens)>=4 and any(word in ENGLISH_WH for word in tokens[:-2]):return False
+    # Stranded prepositions/auxiliaries are valid ONLY in explicit '?' questions;
+    # declarative '.' statements allow only embedded wh-clause copulas ("...what the result is.").
+    # Unpunctuated clauses like "what they found was they looked at the number of" stay incomplete.
+    if language=='English' and len(tokens)>=4 and any(word in ENGLISH_WH for word in tokens[:-2]):
+        if is_question and last in {'is','are','was','were','be','for','to','from','with','about','at','in','on','of'}:
+            return False
+        if has_period and last in {'is','are','was','were','be'}:
+            return False
     return True
 
 
@@ -206,7 +211,7 @@ def complete_text(text,language='English'):
     end_ch=stripped.rstrip(CLOSERS)[-1:] if stripped.rstrip(CLOSERS) else ''
     allow_demo_end=(language=='English' and end_ch in ('?','!') and len(lowered)>=3
                     and lowered[-1] in {'this','that','these','those'})
-    if (not allow_demo_end and dangling_tail(lowered,language)) or open_delimiters(text):return False
+    if (not allow_demo_end and dangling_tail(lowered,language,is_question=(end_ch=='?'),has_period=(end_ch=='.'))) or open_delimiters(text):return False
     if _CHINESE_INCOMPLETE_TAIL.search(stripped):
         if not (stripped.endswith(('。','！','？')) and stripped.rstrip('。！？') in CHINESE_COMPLETE_REPLIES):
             return False
@@ -250,7 +255,8 @@ def joins_continuation(left,right,language='English'):
     a,b=left_words[-1],right_words[0]
     language=rule_language(left+' '+right,language)
     tokens=[plain(t) for t in left_words if plain(t)]
-    if tokens and dangling_tail(tokens,language):return True
+    end_ch=left.rstrip().rstrip(CLOSERS)[-1:] if left.rstrip().rstrip(CLOSERS) else ''
+    if tokens and dangling_tail(tokens,language,is_question=(end_ch=='?'),has_period=(end_ch=='.')):return True
     if language=='English' and plain(b) in CONTINUATIONS:
         # "With care" may continue a phrase; "In this trial, we ..." starts a
         # new clause. Inspect bounded right context instead of one word alone.
@@ -462,7 +468,13 @@ def suspicious_terminal(left,right='',language='English'):
         return False
     no_dot=clean[:-1].strip()
     if no_dot and incomplete_english_clause(no_dot,'English'):
-        return True
+        # Preserve genuine embedded wh-clause copulas like "This is what the result is."
+        # (Wait: still reject incomplete bare subjects like "The reason we delayed.")
+        tokens_no_dot=[plain(w) for w in no_dot.split() if plain(w)]
+        embedded_wh=(len(tokens_no_dot)>=4 and tokens_no_dot[-1] in {'is','are','was','were','be'}
+            and any(w in ENGLISH_WH for w in tokens_no_dot[:-2]) and complete_text(stripped,'English'))
+        if not embedded_wh:
+            return True
     if right:
         if is_english_predicate_continuation(right,'English'):
             return True

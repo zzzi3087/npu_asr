@@ -19,6 +19,7 @@ from text_rules import (CLAUSE_STARTERS, CLOSERS, CONTINUATIONS, DEPENDENT,
 STRONG_CLAUSE_MARKS = frozenset((';', ':', '；', '：', '—', '–'))
 SOFT_CLAUSE_MARKS = frozenset((',', '，', '、'))
 ALL_CLAUSE_MARKS = STRONG_CLAUSE_MARKS | SOFT_CLAUSE_MARKS
+_TRANSITIVE_VERBS = frozenset('set get make take put find keep give show call need want use'.split())
 
 
 @dataclass(frozen=True)
@@ -211,6 +212,11 @@ def score_boundary(left, right='', language='auto', mode='balanced',
         last_tok = left_s.split()[-1] if left_s.split() else ''
         if is_strong_abbreviation(last_tok):
             return BoundaryScore(float('-inf'), 'blocked', 'abbreviation', {})
+        if not hard and guards == 'English' and pause_s < 1.2:
+            # Avoid cutting right between a strong transitive verb and its object
+            # during a brief mid-sentence pause ("We want to set | this equal to zero").
+            if plain(last_tok) in _TRANSITIVE_VERBS:
+                return BoundaryScore(float('-inf'), 'blocked', 'transitive_verb', {})
         if right_s:
             first_tok = right_s.split()[0]
             if number_part(last_tok) and (number_part(first_tok) or plain(first_tok) in UNITS):

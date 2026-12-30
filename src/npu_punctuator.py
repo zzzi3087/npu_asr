@@ -155,8 +155,8 @@ class NPUPunctuator:
                 self.last_error = str(exc)
                 return False
 
-    def predict(self, raw_words):
-        """Return ``[(word_text, is_sentence_end), ...]`` or ``None`` if unavailable."""
+    def predict_probs(self, raw_words):
+        """Return ``(N, num_labels)`` softmax float32 probability array or ``None``."""
         if not raw_words or not self._ensure_loaded():
             return None
         import numpy as np
@@ -179,17 +179,25 @@ class NPUPunctuator:
         for ti, wi in enumerate(enc.word_ids[:n_tok]):
             if wi is not None:
                 word_last[wi] = ti
+        n_lbl = probs.shape[-1]
+        out = np.zeros((len(raw_words), n_lbl), dtype=np.float32)
+        out[:, 0] = 1.0
+        for wi in range(len(raw_words)):
+            ti = word_last.get(wi)
+            if ti is not None:
+                out[wi] = probs[ti]
+        return out
+
+    def _decode_probs(self, raw_words, probs, threshold=None):
+        import numpy as np
+        th = self.threshold if threshold is None else threshold
         out = []
         for wi, orig in enumerate(raw_words):
-            ti = word_last.get(wi)
-            if ti is None:
-                out.append((orig, False))
-                continue
-            p = probs[ti]
+            p = probs[wi]
             p_end = float(p[1] + p[3])
             lbl = self._id2label.get(int(np.argmax(p)), '0')
             bare = re.sub(r'[.,?]+$', '', orig)
-            if lbl in ('.', '?') and p_end >= self.threshold:
+            if (lbl in ('.', '?') and p_end >= th) or p_end >= max(th + 0.04, 0.62):
                 mark = '?' if p[3] > p[1] else '.'
                 out.append((bare + mark, True))
             elif lbl == ',' and float(p[2]) >= _COMMA_PROB_THRESHOLD:
@@ -202,6 +210,13 @@ class NPUPunctuator:
                 else:
                     out.append((orig, False))
         return out
+
+    def predict(self, raw_words):
+        """Return ``[(word_text, is_sentence_end), ...]`` or ``None`` if unavailable."""
+        probs = self.predict_probs(raw_words)
+        if probs is None:
+            return None
+        return self._decode_probs(raw_words, probs)
 
 
 def plan_npu_tail_revision(rows, punctuator, language='auto',
@@ -322,11 +337,72 @@ def _predict_chunked(words, punctuator, window=72, margin=10):
     return [p if p is not None else (words[i], False) for i, p in enumerate(out)]
 
 
-def resegment_session_with_npu(rows, punctuator, language='auto', silence_gap_ms=4000):
+def _predict_probs_averaged(words, punctuator, window=64, stride=16, cancel=None, progress=None):
+    """Score every word with 4x overlapping sliding windows and average probabilities.
+
+    When latency is not a constraint (manual full re-segmentation), averaging
+    softmax distributions across left/center/right context windows gives much
+    cleaner, more consistent sentence boundaries than a single pass.
+    Falls back gracefully to ``predict()`` for lightweight mock punctuators.
+    """
+    n = len(words)
+    if n == 0:
+        return []
+    if not hasattr(punctuator, 'predict_probs'):
+        return punctuator.predict(words)
+    import numpy as np
+
+    def score_slice(slice_words):
+        probs = punctuator.predict_probs(slice_words)
+        if probs is not None:
+            return probs
+        if len(slice_words) <= 12:
+            arr = np.zeros((len(slice_words), 4), dtype=np.float32)
+            arr[:, 0] = 1.0
+            return arr
+        mid = len(slice_words) // 2
+        left = score_slice(slice_words[:mid])
+        right = score_slice(slice_words[mid:])
+        return np.vstack([left, right])
+
+    if n <= window:
+        probs = score_slice(words)
+        if progress:
+            progress(n, n)
+        return punctuator._decode_probs(words, probs, threshold=0.58)
+
+    n_lbl = max(4, len(getattr(punctuator, '_id2label', {})) or 4)
+    acc = np.zeros((n, n_lbl), dtype=np.float32)
+    weights = np.zeros((n, 1), dtype=np.float32)
+    starts = list(range(0, max(1, n - window + 1), stride))
+    if starts[-1] + window < n:
+        starts.append(n - window)
+    total = len(starts)
+    for step, pos in enumerate(starts, 1):
+        if cancel and cancel.is_set():
+            return None
+        end = min(n, pos + window)
+        probs = score_slice(words[pos:end])
+        length = end - pos
+        for k in range(length):
+            # Mild triangular weight favors center tokens with balanced context.
+            edge_dist = min(k + 1, length - k)
+            w = 1.0 if (pos == 0 and k < 8) or (end == n and k >= length - 8) else min(1.0, edge_dist / 8.0)
+            acc[pos + k] += probs[k] * w
+            weights[pos + k] += w
+        if progress:
+            progress(step, total)
+    weights[weights == 0] = 1.0
+    avg = acc / weights
+    return punctuator._decode_probs(words, avg, threshold=0.58)
+
+
+def resegment_session_with_npu(rows, punctuator, language='auto', silence_gap_ms=4000,
+                               cancel=None, progress=None):
     """Fully re-punctuate and re-segment a completed session using ``NPUPunctuator``.
 
-    Strips existing ASR punctuation (keeping abbreviations/decimals) before
-    scoring so prior bad periods or splits cannot interfere.
+    Strips existing ASR punctuation (keeping abbreviations/decimals) and uses
+    4x overlapping probability-averaged NPU windows for maximum offline accuracy.
     """
     if not rows or not punctuator or not punctuator._ensure_loaded():
         return None
@@ -350,8 +426,12 @@ def resegment_session_with_npu(rows, punctuator, language='auto', silence_gap_ms
         runs.append(cur)
     if not runs:
         return None
+    total_words = sum(len((r.get('en') or '').split()) for run in runs for r in run)
+    done_words = 0
     new_rows = []
     for run in runs:
+        if cancel and cancel.is_set():
+            return None
         flat_words = []
         meta = []
         for rw in run:
@@ -365,7 +445,17 @@ def resegment_session_with_npu(rows, punctuator, language='auto', silence_gap_ms
                 meta.append((t_s, max(t_s + 1, t_e)))
         if not flat_words:
             continue
-        preds = _predict_chunked(flat_words, punctuator)
+        base_done = done_words
+
+        def _run_progress(step, total):
+            if progress:
+                frac = step / max(1, total)
+                progress(base_done + int(len(flat_words) * frac), max(1, total_words))
+
+        preds = _predict_probs_averaged(flat_words, punctuator, cancel=cancel, progress=_run_progress)
+        if preds is None:
+            return None
+        done_words += len(flat_words)
         groups = []
         gw, gm = [], []
         for idx, ((pw, is_end), mt) in enumerate(zip(preds, meta)):

@@ -59,7 +59,7 @@ def _valid_size(path,item):
 def model_dir(model_id):
     spec=catalog()[model_id]
     if model_id in _resolved:return _resolved[model_id]
-    candidates=[APP_DIR/'models'/spec['directory'],MODEL_ROOT/spec['directory']]
+    candidates=[APP_DIR/'models'/spec['directory'],RESOURCE_DIR/'models'/spec['directory'],MODEL_ROOT/spec['directory']]
     if model_id=='silero-vad' and not getattr(__import__('sys'),'frozen',False):candidates.insert(0,APP_DIR)
     for folder in candidates:
         if all(_valid_size(folder/item['name'],item) for item in spec['files']):return folder

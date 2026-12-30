@@ -43,8 +43,14 @@ def main():
         drafts.translated(row['id'],'临时译文',True);drafts.finish('final');assert not drafts.entries
         result['progressive_caption_replacement']=True
         result['catalog_loaded']=set(model_manager.catalog())=={'parakeet','parakeet-v3','qwen3-asr-1.7b','mega-asr','silero-vad','punctuate-all-fp16'}
-        result['model_files_bundled']=[str(p.relative_to(RESOURCE_DIR)) for p in RESOURCE_DIR.rglob('*') if p.is_file() and p.suffix.lower() in {'.onnx','.bin','.npy','.npz','.model','.safetensors','.pt','.pth'}]
-        assert not result['model_files_bundled'],result['model_files_bundled']
+        bundled_punct='models/punctuate-all-fp16-542ccb5c59daeb7f2fbd1d9fa2f14884bc103aa6/model_fp16.onnx'
+        all_weights=sorted(str(p.relative_to(RESOURCE_DIR)).replace('\\','/') for p in RESOURCE_DIR.rglob('*')
+            if p.is_file() and p.suffix.lower() in {'.onnx','.bin','.npy','.npz','.model','.safetensors','.pt','.pth'})
+        result['model_files_bundled']=all_weights
+        assert all_weights==[bundled_punct],all_weights
+        from npu_punctuator import is_available as punct_available
+        result['bundled_punctuator_available']=punct_available()
+        assert result['bundled_punctuator_available']
         import i18n
         packs={code:i18n.load_pack(code) for code,_ in i18n.LANGUAGES if code!=i18n.DEFAULT_LANGUAGE}
         result['language_packs']={code:len(pack) for code,pack in packs.items()}

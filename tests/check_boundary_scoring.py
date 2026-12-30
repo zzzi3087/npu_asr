@@ -45,6 +45,25 @@ def test_abbreviations_and_list_markers():
         assert ''.join(text[lo:hi] for lo, hi in spans) == text
     assert not sentence_boundary('1.', 'First item.', 'English')
     assert not sentence_boundary('2.', 'Calibration.', 'English')
+    # Regression guards from real lecture audit:
+    assert score_boundary(
+        'what they found was they looked at the number of',
+        'photons that they had in there',
+        'English', mode='balanced', pause_s=2.5,
+    ).score == float('-inf')
+    assert complete_text('What are we looking at?', 'English')
+    assert complete_text('This is what the result is.', 'English')
+    assert not complete_text('what we are looking at', 'English')
+    assert not complete_text("between this electron and this quark and it's", 'English')
+    assert score_boundary(
+        'We want to set', 'this equal to zero', 'English', mode='balanced', pause_s=0.8,
+    ).score == float('-inf')
+    # Comma-less "because..." utterance must still avoid cutting after "and it's".
+    fd_fix = forced_delivery(
+        "because this is going to tell us about the structure of the the the it's going to tell us about what is the interaction that we have between this electron and this quark and it's going to tell us about",
+        'English', 35,
+    )
+    assert fd_fix and fd_fix.text.endswith('quark') and fd_fix.tail.startswith("and it's"), fd_fix
 
 
 def test_cjk_and_multilingual_rules():

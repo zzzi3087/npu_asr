@@ -25,12 +25,12 @@ def file_asr_options(value=None,strict=False):
         language='auto'
     return {'asr_model':model,'source_language':language}
 
-ACTIVE={'loading','analyzing','preparing','transcribing'}
+ACTIVE={'loading','analyzing','preparing','transcribing','resegmenting'}
 FINISHED={'completed','failed','cancelled','interrupted'}
 OPTION_KEYS=('asr_model','source_language','normalize','highpass')
 OPTION_DEFAULTS={'asr_model':'parakeet','source_language':'auto','normalize':True,'highpass':False}
 LABELS={'queued':tr('等待中'),'loading':tr('准备 NPU'),'analyzing':tr('检查响度'),'preparing':tr('预处理'),
-    'transcribing':tr('NPU 转录'),'completed':tr('转录完成'),'failed':tr('失败'),'cancelled':tr('已取消'),'interrupted':tr('上次中断')}
+    'transcribing':tr('NPU 转录'),'resegmenting':tr('NPU 精校分句'),'completed':tr('转录完成'),'failed':tr('失败'),'cancelled':tr('已取消'),'interrupted':tr('上次中断')}
 
 
 def option_snapshot(options):

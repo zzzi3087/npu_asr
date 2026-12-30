@@ -401,8 +401,27 @@ def _word_part(text,language,word_limit):
         if number_part(last) and (number_part(first) or first in UNITS):continue
         if first not in _CONJUNCTION_HEADS and joins_continuation(part,tail,guards):continue
         return part,tail
-    # Pathological punctuation-free speech still needs delivery at the deadline.
-    # Keep the threshold-sized prefix rather than collapsing to the first word.
+    # Pathological punctuation-free speech still needs delivery at the deadline
+    # (including comma-less utterances starting with "because"/"if"/"when").
+    # Still avoid ending on a dangling word, contraction ("it's"), or filler!
+    best_last=None
+    for index in list(range(target,hi+1))+list(range(target-1,min(2,target)-1,-1)):
+        cut=spans[index][0]
+        part=text[:cut].strip();tail=text[cut:].strip()
+        if not part or not tail:continue
+        previous=spans[index-1]
+        next_text=text[spans[index][0]:].strip()
+        if _unsafe_word_end(text,previous[0],previous[1],next_text,guards):continue
+        if _weak_tail(part):continue
+        last=plain(part.split()[-1]);first=plain(tail.split()[0])
+        if number_part(last) and (number_part(first) or first in UNITS):continue
+        if last in DANGLING:continue
+        if first in _CONJUNCTION_HEADS and _starts_new_english_clause(tail):
+            return part,tail
+        if best_last is None:
+            best_last=(part,tail)
+    if best_last is not None:
+        return best_last
     cut=spans[target][0]
     part=text[:cut].strip();tail=text[cut:].strip()
     return (part,tail) if part and tail else None

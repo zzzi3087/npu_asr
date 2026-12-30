@@ -19,7 +19,7 @@ Windows 桌面实时转录与翻译软件。支持麦克风和桌面音频、双
 
 ## 模型与下载
 
-**安装 EXE、便携 ZIP 和源码均不包含模型权重。** 模型按需存到当前 Windows 用户的本地应用数据目录 `ParakeetNPUSubtitles/models`，不会放进安装目录。
+**安装 EXE 和便携 ZIP 不包含任何 ASR 模型权重**（Parakeet、Qwen、Mega、Silero VAD 均按需下载到当前用户的本地应用数据目录 `ParakeetNPUSubtitles/models`）。自 `v1.0.1` 起，安装包默认内置轻量离线 Intel NPU 语义标点模型 `punctuate-all-fp16`（Apache-2.0，约 572 MB），用于“精校 · 整句优先”、左下角“重新分句”以及本地文件转录后的 4× 重叠概率融合分句，开箱即用、不上传字幕文本。
 
 | 模型 | 用途 | 下载来源 |
 |---|---|---|
@@ -28,7 +28,7 @@ Windows 桌面实时转录与翻译软件。支持麦克风和桌面音频、双
 | Qwen3-ASR 1.7B | 多语言 | 本仓库独立的 `models-v1` Release，OpenVINO 社区转换版本 |
 | Mega-ASR 1.7B | 多语言、抗噪对照 | 同上，合并抗噪分支，未启用动态路由 |
 | Silero VAD | 语音活动检测 | 独立模型资源包，仅约 2 MB |
-| Punctuate-All FP16（可选） | “精校 · 整句优先”模式的 NPU 语义标点与断句复核 | `onnx-community/punctuate-all-ONNX`（固定提交）与 `kredor/punctuate-all` 分词器，约 572 MB |
+| Punctuate-All FP16（默认内置） | “精校 · 整句优先”、“重新分句”与本地文件转录的 NPU 语义标点与断句 | `onnx-community/punctuate-all-ONNX`（固定提交）与 `kredor/punctuate-all` 分词器，约 572 MB（Apache-2.0） |
 
 Parakeet 首次下载约 1.2 GB，Qwen/Mega 各约 3 GB；相同文件尽量复用。NPU 编译缓存另占磁盘空间。下载地址、原始来源、大小和 SHA-256 均列在 [model-catalog.json](resources/model-catalog.json)。Qwen 基座采用 Mega-ASR 作者发布的固定 Qwen3-ASR-1.7B 检查点副本，具体提交见清单。
 

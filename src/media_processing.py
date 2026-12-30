@@ -200,8 +200,8 @@ def analyze(path,info,options,cancel,progress):
         if speech_enhancement:
             warnings.append(tr('低音量且夹杂高峰值，已启用轻度降噪、动态增益与峰值保护，目标约 −16 LUFS；不能恢复原有失真'))
         elif abs(wanted)>=2. or (peak is not None and peak>-1.):
-            gain=min(24.,wanted,-2.-peak) if peak is not None else min(24.,wanted)
-            if wanted>24.:warnings.append(tr('已限制最大增益为 24 dB；极低音量仍可能影响识别'))
+            gain=min(32.,wanted,-2.-peak) if peak is not None else min(32.,wanted)
+            if wanted>32.:warnings.append(tr('已限制最大增益为 32 dB；极低音量仍可能影响识别'))
     if peak is not None and peak>=-.1:warnings.append(tr('原音频可能已有削波失真，音量调整不能修复已损失的信息'))
     if abs(result['dc_offset'] or 0)>0.02:warnings.append(tr('检测到明显直流偏置，可尝试开启 80 Hz 低频过滤'))
     result.update(gain_db=round(gain,2),speech_enhancement=speech_enhancement,

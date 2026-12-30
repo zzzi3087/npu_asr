@@ -190,6 +190,8 @@ class Recognizer:
         self.engine = engine
         self.file_mode = file_mode
         from progressive_captions import StablePrefix
+        self._last_committed_end_ms=-1
+        self._last_committed_tail=()
         self.prefix=StablePrefix(progressive_limit,progressive_interval) if progressive else None
         self.agc=DynamicGain(agc)
         self.gain_provider=gain_provider
@@ -270,7 +272,29 @@ class Recognizer:
                 self.confirmation_result=self.inference_generation
             break
 
+    def _is_overlap_duplicate(self,event):
+        text=(event.get('text') or '').strip()
+        start_ms=int(event.get('audio_start_ms',0))
+        if not text or self._last_committed_end_ms<0 or start_ms>=self._last_committed_end_ms-300:
+            return False
+        cur=[normalized(w) for w in text.split() if normalized(w)]
+        if not cur or len(cur)>10 or not self._last_committed_tail:
+            return False
+        prev_set=set(self._last_committed_tail)
+        # Drop short backward-overlapping window echoes ("...from the sky." -> "the from the from the sky.")
+        unique_overlap=sum(1 for w in cur if w in prev_set)/len(cur)
+        return unique_overlap>=0.75 and (len(cur)<=4 or cur[-1]==self._last_committed_tail[-1])
+
     def commit(self,event):
+        if self._is_overlap_duplicate(event):
+            return
+        text=(event.get('text') or '').strip()
+        end_ms=int(event.get('audio_end_ms',0))
+        if text:
+            tail=[normalized(w) for w in text.split() if normalized(w)]
+            if tail:
+                self._last_committed_tail=tuple(tail[-12:])
+                self._last_committed_end_ms=max(self._last_committed_end_ms,end_ms)
         self.emit('committed',dict(event,asr_model=getattr(self.engine,'model_id','parakeet'),
             source_language=getattr(self.engine,'language','English')))
         # Only an actual final segment resets the delivery clock. The pending

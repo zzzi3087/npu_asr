@@ -19,9 +19,12 @@ from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QFrame,QLabel,QP
     QVBoxLayout,QHBoxLayout,QComboBox,QLineEdit,QListWidget,QListWidgetItem,QTextBrowser,
     QProgressBar,QSplitter,QMenu,QFileDialog,QMessageBox,QInputDialog,QSizePolicy,QCheckBox)
 from storage import DATA,History,load_settings,save_settings,export_session,cue_time
-from resegmentation import merge_groups, resegment_session_algorithm
+from resegmentation import merge_groups
 from tail_reboundary import plan_tail_revision
-from npu_punctuator import NPUPunctuator, plan_npu_tail_revision, resegment_session_with_npu
+from npu_punctuator import MODEL_ID as PUNCT_MODEL_ID, NPUPunctuator, plan_npu_tail_revision
+from resegment_worker import NPUResegmentWorker
+from model_manager import needs_download
+from text_rules import is_cjk_text
 from resegment_dialog import ResegmentDialog
 from translation import Translator,get_key,validate_profile,reasoning_capability
 from file_batch_translation import FileBatchTranslator,plan_batches,job_from_record
@@ -1868,37 +1871,73 @@ class Window(QMainWindow):
             self.notify(tr('请先结束当前转录，再重新分句'));return
         if self.resegment_busy(sid):
             self.notify(tr('该会话正在翻译，请等待完成后再重新分句'));return
+        from PySide6.QtWidgets import QProgressDialog
         rows=self.history.rows(sid)
         if not rows:
             self.notify(tr('当前会话没有可重新分句的字幕'));return
+        if getattr(self,'_resegment_worker',None) and self._resegment_worker.isRunning():
+            self.notify(tr('正在运行本地 AI 重新分句，请稍候'));return
+        sample_text=' '.join((r.get('en') or '') for r in rows[:10])
+        if is_cjk_text(sample_text):
+            self.notify(tr('本地 NPU 标点模型（punctuate-all）暂不支持中文；请使用英文/欧洲语言会话'));return
+        if needs_download(PUNCT_MODEL_ID):
+            ans=QMessageBox.question(
+                self,
+                tr('下载本地 NPU 标点模型'),
+                tr('重新分句仅使用本地离线 Intel NPU 模型（punctuate-all-fp16，约 555 MB），不会上传字幕文本到云端。\n是否现在下载并继续？'),
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Yes,
+            )
+            if ans!=QMessageBox.StandardButton.Yes:return
         language=rows[0].get('source_language') or 'auto'
-        new_rows=None
-        engine_label=''
         if not hasattr(self,'_npu_punctuator'):
             self._npu_punctuator=NPUPunctuator()
-        if self._npu_punctuator._ensure_loaded():
-            new_rows=resegment_session_with_npu(rows,self._npu_punctuator,language=language)
-            if new_rows:
-                engine_label=tr('Intel NPU 语义标点模型')
-        if not new_rows:
-            new_rows=resegment_session_algorithm(rows,language=language)
-            engine_label=tr('去标点规则引擎')
-        if not new_rows:
-            self.notify(tr('当前会话没有可重新分句的字幕'));return
-        old_texts=[(r.get('en') or '').strip() for r in rows]
-        new_texts=[r['text'].strip() for r in new_rows]
-        if old_texts==new_texts:
-            self.notify(tr('重新分句结果与当前一致'));return
-        dlg=ResegmentDialog(parent=self,new_rows=new_rows,old_count=len(rows),engine_label=engine_label)
-        if dlg.exec()!=ResegmentDialog.DialogCode.Accepted:return
-        queued_status='queued' if self.settings['translate'] else 'disabled'
-        self.history.apply_full_resegment(sid,new_rows,queued_status=queued_status)
-        self.browser.request_rebase();self.render_now()
-        if self.settings['translate']:
-            self.start_file_translation(sid)
-            self.notify(tr('已重新分句（{0} → {1} 条，{2}）并提交重译，可撤销').format(len(rows),len(new_rows),engine_label))
-        else:
-            self.notify(tr('已重新分句（{0} → {1} 条，{2}），可撤销').format(len(rows),len(new_rows),engine_label))
+        progress_dlg=QProgressDialog(tr('正在准备本地 NPU 语义标点模型…'),tr('取消'),0,0,self)
+        progress_dlg.setWindowTitle(tr('本地 AI 重新分句'))
+        progress_dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        progress_dlg.setMinimumDuration(0)
+        progress_dlg.show()
+        worker=NPUResegmentWorker(rows,language=language,punctuator=self._npu_punctuator,parent=self)
+        self._resegment_worker=worker
+        progress_dlg.canceled.connect(worker.cancel)
+
+        def _on_progress(label,done,total):
+            progress_dlg.setLabelText(label)
+            if total>0:
+                scale=max(1,total//10000) if total>100000 else 1
+                progress_dlg.setMaximum(max(1,total//scale))
+                progress_dlg.setValue(min(progress_dlg.maximum(),done//scale))
+            else:
+                progress_dlg.setMaximum(0)
+
+        def _on_done(new_rows,error,cancelled):
+            progress_dlg.hide();progress_dlg.deleteLater()
+            self._resegment_worker=None
+            if cancelled:
+                self.notify(tr('已取消重新分句'));return
+            if error or not new_rows:
+                QMessageBox.warning(self,tr('重新分句失败'),error or tr('本地 NPU 模型未能生成有效的分句结果'))
+                return
+            old_texts=[(r.get('en') or '').strip() for r in rows]
+            new_texts=[r['text'].strip() for r in new_rows]
+            if old_texts==new_texts:
+                self.notify(tr('重新分句结果与当前一致'));return
+            engine_label=tr('Intel NPU 语义标点模型（4×重叠概率融合）')
+            dlg=ResegmentDialog(parent=self,new_rows=new_rows,old_count=len(rows),engine_label=engine_label)
+            if dlg.exec()!=ResegmentDialog.DialogCode.Accepted:return
+            queued_status='queued' if self.settings['translate'] else 'disabled'
+            self.history.apply_full_resegment(sid,new_rows,queued_status=queued_status)
+            self.browser.request_rebase();self.render_now()
+            if self.settings['translate']:
+                self.start_file_translation(sid)
+                self.notify(tr('已重新分句（{0} → {1} 条，{2}）并提交重译，可撤销').format(len(rows),len(new_rows),engine_label))
+            else:
+                self.notify(tr('已重新分句（{0} → {1} 条，{2}），可撤销').format(len(rows),len(new_rows),engine_label))
+
+        worker.progress.connect(_on_progress)
+        worker.completed.connect(_on_done)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
 
     def undo_resegment(self):
         sid=self.view_session

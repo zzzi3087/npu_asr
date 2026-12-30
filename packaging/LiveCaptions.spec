@@ -20,6 +20,13 @@ if not (media/'bin'/'ffmpeg.exe').is_file() or not (media/'bin'/'ffprobe.exe').i
 data+=[(str(media),'media-tools')]
 weights={'.onnx','.bin','.npy','.npz','.model','.safetensors','.pt','.pth'}
 data=[(source,target) for source,target in data if Path(source).suffix.lower() not in weights]
+# Explicitly bundle ONLY the offline NPU punctuation model (punctuate-all-fp16,
+# Apache-2.0) per v1.0.1 release policy. ASR weights remain on-demand downloads.
+punct_spec_dir='punctuate-all-fp16-542ccb5c59daeb7f2fbd1d9fa2f14884bc103aa6'
+punct_root=Path(os.environ.get('LIVE_CAPTIONS_PUNCT_DIR',root/'build'/'bundled-models'/punct_spec_dir))
+if not (punct_root/'model_fp16.onnx').is_file() or not (punct_root/'tokenizer.json').is_file() or not (punct_root/'config.json').is_file():
+    raise RuntimeError(f'Missing bundled punctuate-all-fp16 model files in {punct_root}')
+data+=[(str(punct_root/name),f'models/{punct_spec_dir}') for name in ('config.json','tokenizer.json','model_fp16.onnx')]
 a=Analysis([str(source/'frozen_entry.py')],pathex=[str(source)],binaries=ov_bins+collect_dynamic_libs('onnxruntime')+[(str(native_dll),'native')],
     datas=data,hiddenimports=hidden,hookspath=[],runtime_hooks=[str(root/'packaging'/'runtime_hook.py')],
     excludes=['torch','tensorflow','transformers','scipy','pandas','matplotlib','IPython','pytest','PySide6.QtQml','PySide6.QtQuick'],
