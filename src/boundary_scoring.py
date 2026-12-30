@@ -232,6 +232,12 @@ def score_boundary(left, right='', language='auto', mode='balanced',
         kind = 'pause' if pause_s >= 0.22 else 'limit'
         punct = 0.0
 
+    # Never chop a tiny stub ("And at the end,") under soft clause pressure.
+    if not hard and kind != 'sentence':
+        min_u = prof.min_cjk_clause_units if cjk else prof.min_clause_units
+        if left_units < min_u:
+            return BoundaryScore(float('-inf'), 'blocked', 'too_short', {})
+
     p_score = pause_score(pause_s)
     # Prosody only helps weak/unpunctuated boundaries; never breaks valid grammar.
     prosody = 0.0

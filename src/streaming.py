@@ -250,22 +250,22 @@ class Recognizer:
         return max(self.interval_samples,int(self.inference_cost/0.35*16000)) if self.low_latency else self.interval_samples
 
     def schedule_confirmation(self,text):
-        if not self.low_latency:return
+        is_balanced_live=(not self.file_mode and self.segmenter.mode_name=='balanced'
+            and 0<self.inference_cost<0.35)
+        if not self.low_latency and not is_balanced_live:return
         if self.accelerated_sentence!=self.segmenter.sequence:
             self.accelerated_sentence=self.segmenter.sequence
             self.confirmation_checks=0
             self.confirmation_result=None
-        if (self.confirmation_due is not None or self.confirmation_checks>=2
+        max_checks=2 if self.low_latency else 1
+        if (self.confirmation_due is not None or self.confirmation_checks>=max_checks
                 or self.confirmation_result==self.inference_generation):return
         language=getattr(self.engine,'language','English')
         for _,end in sentence_spans(text,language):
             if not sentence_boundary(text[:end],text[end:].strip(),language):continue
-            # At most two accelerated rechecks per pending sentence, never a polling
+            # At most 1-2 accelerated rechecks per pending sentence, never a polling
             # loop. Quiet audio still goes through the existing endpoint path.
-            # Include terminal candidates to seek right context. Punctuation
-            # alone still leaves them provisional. Each new result can arrange
-            # only one recheck; duplicate calls cannot postpone an existing due.
-            delay=max(.256,self.inference_cost/.6)
+            delay=max(.256,self.inference_cost/.6) if self.low_latency else max(.32,self.inference_cost/.5)
             if delay*16000<self.refresh_samples():
                 self.confirmation_due=self.clock+int(delay*16000)
                 self.confirmation_checks+=1
@@ -506,14 +506,20 @@ class Recognizer:
         begun=time.perf_counter()
         result=self.latest if reusable else self.engine.infer(self.audio)
         if not reusable:self.inference_generation+=1
-        if not reusable and self.low_latency:
+        if not reusable and (self.low_latency or self.segmenter.mode_name=='balanced'):
             elapsed=max(0.,time.perf_counter()-begun,float(result.get('infer_ms',0))/1000)
             self.inference_cost=max(elapsed,self.inference_cost*.8)
         self.confirmation_due=None
         previous=self.latest
         self.stable_voice=-1
         spans=result.get('word_spans',())
-        if previous and spans and result['text']==previous['text'] and terminal(spans[-1][0]) and complete_text(result['text'],getattr(self.engine,'language','English')):
+        prev_spans=previous.get('word_spans',()) if previous else ()
+        lang=getattr(self.engine,'language','English')
+        if (previous and spans and prev_spans
+                and normalized(result['text'])==normalized(previous['text'])
+                and terminal(spans[-1][0],language=lang)
+                and terminal(spans[-1][0],language=lang)==terminal(prev_spans[-1][0],language=lang)
+                and complete_text(result['text'],lang)):
             end=self.base/16000+spans[-1][2]
             if self.last_voice_clock/16000-.32<=end<=self.clock/16000+.08:
                 self.stable_voice=self.last_voice_clock

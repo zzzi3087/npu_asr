@@ -10,7 +10,7 @@ from boundary_scoring import align_words,best_pause_for_word,choose_clause_cut,c
 
 MODES={
     'fast':dict(endpoint=.48,idle=.85,incomplete=1.8,unterminated=1.8,incomplete_wait=2.2,soft=5.,hard=20.,maximum=80),
-    'balanced':dict(endpoint=.64,idle=1.2,incomplete=2.4,unterminated=2.4,incomplete_wait=3.4,soft=8.,hard=26.,maximum=100),
+    'balanced':dict(endpoint=.52,idle=.85,incomplete=2.4,unterminated=2.4,incomplete_wait=3.4,soft=14.,hard=30.,maximum=110),
     'sentence':dict(endpoint=1.1,idle=2.0,incomplete=3.8,unterminated=3.2,incomplete_wait=4.8,soft=16.,hard=42.,maximum=160),
 }
 _TEXT_SOFT_UNITS={'fast':36,'balanced':55,'sentence':80}

@@ -82,6 +82,21 @@ def test_unit_guards_and_fallback():
         probs = np.array([[0.99, 0.0, 0.0, 0.0, 0.0, 0.0], [0.05, 0.45, 0.50, 0.0, 0.0, 0.0]], dtype=np.float32)
         assert dec._decode_probs(['hello', 'okay'], probs, threshold=0.58, pauses_after=[0, 0])[1][1] is False
         assert dec._decode_probs(['hello', 'okay'], probs, threshold=0.58, pauses_after=[0, 1200])[1][1] is True
+
+        # Sentence-final demonstratives after gerunds and colloquial "Might be" openers must split cleanly.
+        assert npu_mod._guard_allows_split(
+            ['Many', 'advantages', 'to', 'doing', 'this.'],
+            ['This', 'is', 'a', 'type', 'that', 'is', 'used', 'often.'],
+            'English',
+        )
+        assert npu_mod._guard_allows_split(
+            ['In', 'this', 'pottery', 'pool.'],
+            ['Might', 'be', 'we', 'have', 'more', 'current.'],
+            'English',
+        )
+        # _asr_break_flags marks non-abbrev terminals & capitalized clause openers, not proper nouns.
+        flags = npu_mod._asr_break_flags(['Dr.', 'Smith', 'said', 'done.', 'And', 'next', 'Dirac', 'left'])
+        assert flags == [False, False, False, True, False, False, False, False], flags
     finally:
         tmp.cleanup()
 

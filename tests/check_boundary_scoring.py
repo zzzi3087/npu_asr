@@ -131,7 +131,7 @@ def test_boundary_scoring_and_clause_balance():
     h = words(text, start=0.0, step=0.4)
     # Place a 0.25 s breath right after "channels" (index 9).
     pauses = [(h[9][1] + 0.15, h[9][1] + 0.40)]
-    events = asm.update(h, h, now=12.0, pauses=pauses)
+    events = asm.update(h, h, now=15.0, pauses=pauses)
     assert events and events[0]['boundary_reason'] == 'clause', events
 
 

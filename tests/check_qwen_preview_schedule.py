@@ -226,10 +226,10 @@ def test_silence_skip_and_same_audio_stop_reuse():
         feed(recognizer, 3.2, True)
         assert len(engine.calls) == 1, engine.calls
         # No preview inference may be scheduled from silence alone.
-        feed(recognizer, .7, False)
+        feed(recognizer, .55, False)
         assert len(engine.calls) == 1, engine.calls
         # The endpoint may finalize the short tail; that is not a preview.
-        feed(recognizer, .2, False)
+        feed(recognizer, .25, False)
         assert len(engine.calls) == 2, engine.calls
         recognizer.poll(stop=True)
 

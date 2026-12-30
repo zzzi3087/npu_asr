@@ -13,7 +13,7 @@ SENTENCE_END_ABBREVIATIONS=frozenset('etc u.s u.k ph.d a.m p.m inc ltd co corp s
 EXTRA_ABBREVIATIONS=frozenset({'bzw','usw','abb','nr','z.b','u.a','d.h','sra','srta','mme','mlle','p.ej','т.е','т.д','рис'})
 # Genuine dangling endings only — never block legitimate sentence closers
 # like 'more', 'less', 'so', 'just', 'very', 'also', 'not' (e.g. 'I think so.').
-DANGLING=frozenset(("a an the of to for with from at by in on into onto about over under between through and or but because if when while although whether which that whose than as this these those my your his her our their would could should will can may might must is are was were am be been being has have had do does did per plus minus times aged approximately roughly equals it's that's there's here's he's she's we're they're you're i'm i've we've they've you've i'll we'll they'll you'll he'll she'll it'll i'd we'd they'd you'd he'd she'd it'd let's").split())
+DANGLING=frozenset(("a an the of to for with from at by in on into onto about over under between through and or but because if when where while although whether which that whose than as this these those my your his her our their would could should will can may might must is are was were am be been being has have had do does did per plus minus times aged approximately roughly equals it's that's there's here's he's she's we're they're you're i'm i've we've they've you've i'll we'll they'll you'll he'll she'll it'll i'd we'd they'd you'd he'd she'd it'd let's").split())
 STARTERS=frozenset('i you he she it we they this that these those there here however meanwhile therefore furthermore finally now then well yes no okay ok but and so'.split())
 STARTERS|=frozenset('il le la les un une nous vous ils elles ce cette cela es wir sie das der die ich dies el los las esto eso una yo él ella ellos ellas eu ele ela os as isso questo questa noi voi loro это он она они мы вы я αυτό αυτή εμείς det vi'.split())
 LANGUAGE_TAILS={
@@ -182,7 +182,24 @@ def dangling_tail(tokens,language,*,is_question=False,has_period=False):
     if last not in tails:return False
     if language=='English':
         if tuple(tokens[-2:]) in {('so','on'),('and','on')} or tuple(tokens[-3:])==('and','so','forth'):return False
-        if last in {'this','that','these','those'} and len(tokens)>=4 and tokens[-2] in {'show','do','check','see','explain','understand','know','use','measure'}:return False
+        if last in {'this','that','these','those'} and len(tokens)>=4:
+            if tokens[-2] in {'show','do','check','see','explain','understand','know','use','measure'}:
+                return False
+            if (has_period or is_question) and (
+                tokens[-2] in {
+                    'doing','using','making','saying','trying','seeing','taking','getting','having',
+                    'putting','finding','writing','reading','checking','showing','building','calling',
+                    'studying','solving','measuring','testing','computing','calculating','defining',
+                    'discussing','mentioning','considering','avoiding','preventing','fixing','changing',
+                    'about','with','for','from','into','like','after','before','without','beyond',
+                    'avoid','prevent','fix','solve','find','prove','verify','test','make','take',
+                    'give','get','have','keep','write','read','call','define','discuss','mention',
+                    'change','remove','replace','add','ignore','skip','stop','start','finish','build',
+                    'run','handle','mean','believe','expect','remember','forget','want','need','like',
+                    'love','hate','prefer','say','tell','ask','hear','watch','hold','drop','move',
+                }
+            ):
+                return False
     # Verb-final subordinate clauses are complete, unlike "Die Probe ist ...".
     if language in VERB_FINAL and last in {'ist','sind','is','zijn'}:
         if len(tokens)>=5 and any(word in VERB_FINAL[language] for word in tokens[:-2]):return False
@@ -383,6 +400,9 @@ def is_english_predicate_continuation(right,language='English'):
         if first in {'be','do','have'} and len(words)>=2 and plain(words[1]) in {'not','careful','sure','ready','patient','honest','good','clear','aware'}:
             return False
         if first in {'is','are','was','were','has','have','had','will','would','shall','should','can','could','may','might','must'} and len(words)>=2:
+            # Colloquial spoken "Might be ..." / "May be ..." means "Maybe ...".
+            if first in {'may','might'} and plain(words[1])=='be':
+                return False
             # A non-question declarative English sentence almost never opens
             # with a bare copula/auxiliary ("Is neutral and...", "Was caused by...").
             return True
@@ -467,7 +487,7 @@ def suspicious_terminal(left,right='',language='English'):
     if language!='English' and rule_language((stripped+' '+right).strip(),language)!='English':
         return False
     no_dot=clean[:-1].strip()
-    if no_dot and incomplete_english_clause(no_dot,'English'):
+    if no_dot and incomplete_english_clause(clean,'English'):
         # Preserve genuine embedded wh-clause copulas like "This is what the result is."
         # (Wait: still reject incomplete bare subjects like "The reason we delayed.")
         tokens_no_dot=[plain(w) for w in no_dot.split() if plain(w)]
