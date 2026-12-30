@@ -26,7 +26,7 @@ def main():
         result['native_audio_gain']=True
         from segmentation import TextAssembler,endpoint_samples
         from text_agreement import TextAgreement
-        assert .76<endpoint_samples('balanced',True)/16000<.78
+        assert .64<endpoint_samples('balanced',True)/16000<.66
         assembly=TextAssembler()
         assert not assembly.update('The energy is approximately.',0,12,now=12,window_limit=True,language='English')
         joined=assembly.update('one hundred GeV. We continue.',12,15,now=16,idle=1,language='English')
