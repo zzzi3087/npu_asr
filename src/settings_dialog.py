@@ -244,14 +244,14 @@ class SettingsDialog(QDialog):
         appearance.addRow(tr('目标预览间隔'),self.interval)
         self.segmentation=QComboBox()
         for title,value in [
-                (tr('极速 · 低延迟优先'),'fast'),
                 (tr('均衡 · 延迟与完整'),'balanced'),
                 (tr('精校 · 整句优先'),'sentence')]:
             self.segmentation.addItem(title,value)
         seg_val=settings.get('segmentation','balanced')
         if seg_val=='record':seg_val='sentence'
+        elif seg_val=='fast':seg_val='balanced'
         self.segmentation.setCurrentIndex(max(0,self.segmentation.findData(seg_val)))
-        self.segmentation.setToolTip(tr('极速与均衡采用零额外模型的轻量算法，兼顾低延迟与可读句长；精校优先保障整句完整，已下载可选 NPU 标点模型时会自动启用（未下载则平滑回退到精校算法）。保存后下次收音生效。'))
+        self.segmentation.setToolTip(tr('均衡采用零额外模型的轻量算法，兼顾低延迟与可读句长；精校优先保障整句完整，自动启用内置的 Intel NPU 语义标点模型。保存后下次收音生效。'))
         appearance.addRow(tr('分句策略'),self.segmentation)
         self.legacy_segmentation=QCheckBox(tr('旧版切分（更碎，备份）'))
         self.legacy_segmentation.setChecked(settings.get('legacy_segmentation') is True)

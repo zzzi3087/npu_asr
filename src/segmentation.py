@@ -19,13 +19,16 @@ _TEXT_SOFT_CHARS={'fast':220,'balanced':340,'sentence':500}
 
 
 def normalize_segmentation(mode='balanced'):
-    """Map legacy ``record`` to ``sentence`` and unknown values to ``balanced``."""
+    """Map legacy ``record`` to ``sentence`` and ``fast``/unknown to ``balanced``."""
     if mode=='record':return 'sentence'
-    return mode if mode in MODES else 'balanced'
+    return 'sentence' if mode=='sentence' else 'balanced'
 
 
 def endpoint_samples(mode,quiet):
-    return int((MODES[normalize_segmentation(mode)]['endpoint']+(.128 if quiet else 0))*16000)
+    # Preserve the internal 0.48s fast-endpoint threshold for confirmed sentences
+    # even though user-selectable modes are now only ``balanced`` and ``sentence``.
+    key='fast' if mode=='fast' else normalize_segmentation(mode)
+    return int((MODES[key]['endpoint']+(.128 if quiet else 0))*16000)
 
 
 def confirmation_wait(value=3.):

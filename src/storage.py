@@ -159,7 +159,8 @@ def load_settings(directory=DATA):
     defaults['final_delivery_wait']=final_delivery_wait(defaults.get('final_delivery_wait'))
     defaults['final_delivery_words']=final_delivery_words(defaults.get('final_delivery_words'))
     if defaults.get('segmentation')=='record':defaults['segmentation']='sentence'
-    if defaults.get('segmentation') not in ('fast','balanced','sentence'):defaults['segmentation']='balanced'
+    if defaults.get('segmentation')=='fast':defaults['segmentation']='balanced'
+    if defaults.get('segmentation') not in ('balanced','sentence'):defaults['segmentation']='balanced'
     reasoning_modes=('auto','off','low','medium','high','max')
     for profile in defaults.get('profiles',[]):
         if not isinstance(profile,dict):continue
