@@ -54,7 +54,7 @@ def final_delivery_words(value=35):
 
 
 def default_settings():
-    return {'version': 3, 'main_layout_version':4, 'ui_language':'zh', 'legacy_segmentation': False, 'show_uncertain_marks': False, 'selected_profile': 'deepseek', 'translate': True, 'file_translate_default': True,
+    return {'version': 3, 'main_layout_version':4, 'agc_default_version': 2, 'ui_language':'zh', 'legacy_segmentation': False, 'show_uncertain_marks': False, 'selected_profile': 'deepseek', 'translate': True, 'file_translate_default': True,
         'show_source':True,'show_translation':True,'show_timestamp':True,'show_pending_source':False,'progressive_translation':True,'progressive_translation_limit':2,'progressive_translation_interval':1.,
         'close_to_tray':True,'minimize_to_tray':True,
         'asr_model':'parakeet','source_language':'auto','target_language':'简体中文','agc':dict(DEFAULT_AGC),'feature_backend':'numpy','domain_bias':default_domain_bias(),'desktop_captions':default_desktop_captions(),
@@ -139,6 +139,10 @@ def load_settings(directory=DATA):
         defaults['desktop_captions']=dc
         defaults['main_layout_version']=4
     defaults['agc']=normalize_agc(defaults.get('agc'))
+    if saved and saved.get('agc_default_version',1)<2:
+        if defaults['agc'].get('target_db')==-26.:
+            defaults['agc']['target_db']=-18.
+        defaults['agc_default_version']=2
     model=defaults.get('asr_model','parakeet');language=defaults.get('source_language','auto')
     if not supported_language(model,language):language=source_language_for_model(model,language)
     defaults['source_language']=language

@@ -3,7 +3,7 @@ import math
 import numpy as np
 from native_audio import LIBRARY,NativeGain,native_quiet_gain
 
-DEFAULT_AGC={'enabled':True,'target_db':-26.,'max_gain_db':36.,'manual_db':0.,'ceiling_db':-1.}
+DEFAULT_AGC={'enabled':True,'target_db':-18.,'max_gain_db':36.,'manual_db':0.,'ceiling_db':-1.}
 MINIMUM_GAIN=10**(-24/20)
 
 

@@ -91,6 +91,22 @@ def is_available():
         return False
 
 
+def _pause_adjusted_threshold(gap_ms, base=0.58):
+    """Lower the averaged end-of-sentence threshold only at real acoustic pauses.
+
+    4x overlapping probability averaging suppresses edge-token false positives
+    inside continuous speech, so keeping ``base=0.58`` at ``gap==0`` prevents
+    mid-sentence breaks while real silences (>=0.8s) allow cleaner splits.
+    """
+    if gap_ms >= 2500:
+        return min(base, 0.28)
+    if gap_ms >= 1500:
+        return min(base, 0.35)
+    if gap_ms >= 800:
+        return min(base, 0.44)
+    return base
+
+
 class NPUPunctuator:
     """Lazy, thread-safe OpenVINO Intel NPU wrapper for punctuate-all FP16."""
 
@@ -188,16 +204,18 @@ class NPUPunctuator:
                 out[wi] = probs[ti]
         return out
 
-    def _decode_probs(self, raw_words, probs, threshold=None):
+    def _decode_probs(self, raw_words, probs, threshold=None, pauses_after=None):
         import numpy as np
-        th = self.threshold if threshold is None else threshold
+        base_th = self.threshold if threshold is None else threshold
         out = []
         for wi, orig in enumerate(raw_words):
             p = probs[wi]
             p_end = float(p[1] + p[3])
             lbl = self._id2label.get(int(np.argmax(p)), '0')
+            gap = int(pauses_after[wi]) if pauses_after and wi < len(pauses_after) else 0
+            th = _pause_adjusted_threshold(gap, base_th)
             bare = re.sub(r'[.,?]+$', '', orig)
-            if (lbl in ('.', '?') and p_end >= th) or p_end >= max(th + 0.04, 0.62):
+            if (lbl in ('.', '?') and p_end >= th) or p_end >= max(th + 0.04, 0.62) or (gap >= 1200 and p_end >= th):
                 mark = '?' if p[3] > p[1] else '.'
                 out.append((bare + mark, True))
             elif lbl == ',' and float(p[2]) >= _COMMA_PROB_THRESHOLD:
@@ -337,7 +355,8 @@ def _predict_chunked(words, punctuator, window=72, margin=10):
     return [p if p is not None else (words[i], False) for i, p in enumerate(out)]
 
 
-def _predict_probs_averaged(words, punctuator, window=64, stride=16, cancel=None, progress=None):
+def _predict_probs_averaged(words, punctuator, window=64, stride=16, cancel=None, progress=None,
+                            pauses_after=None):
     """Score every word with 4x overlapping sliding windows and average probabilities.
 
     When latency is not a constraint (manual full re-segmentation), averaging
@@ -369,7 +388,7 @@ def _predict_probs_averaged(words, punctuator, window=64, stride=16, cancel=None
         probs = score_slice(words)
         if progress:
             progress(n, n)
-        return punctuator._decode_probs(words, probs, threshold=0.58)
+        return punctuator._decode_probs(words, probs, threshold=0.58, pauses_after=pauses_after)
 
     n_lbl = max(4, len(getattr(punctuator, '_id2label', {})) or 4)
     acc = np.zeros((n, n_lbl), dtype=np.float32)
@@ -394,15 +413,16 @@ def _predict_probs_averaged(words, punctuator, window=64, stride=16, cancel=None
             progress(step, total)
     weights[weights == 0] = 1.0
     avg = acc / weights
-    return punctuator._decode_probs(words, avg, threshold=0.58)
+    return punctuator._decode_probs(words, avg, threshold=0.58, pauses_after=pauses_after)
 
 
-def resegment_session_with_npu(rows, punctuator, language='auto', silence_gap_ms=4000,
+def resegment_session_with_npu(rows, punctuator, language='auto', silence_gap_ms=3000,
                                cancel=None, progress=None):
     """Fully re-punctuate and re-segment a completed session using ``NPUPunctuator``.
 
     Strips existing ASR punctuation (keeping abbreviations/decimals) and uses
-    4x overlapping probability-averaged NPU windows for maximum offline accuracy.
+    4x overlapping probability-averaged NPU windows with acoustic pause-aware
+    thresholds for high offline accuracy without gluing across long silences.
     """
     if not rows or not punctuator or not punctuator._ensure_loaded():
         return None
@@ -434,15 +454,18 @@ def resegment_session_with_npu(rows, punctuator, language='auto', silence_gap_ms
             return None
         flat_words = []
         meta = []
-        for rw in run:
+        pauses_after = []
+        for ir, rw in enumerate(run):
             ws = (rw.get('en') or '').strip().split()
             s_ms = int(rw.get('start_ms', 0))
             e_ms = max(s_ms + 1, int(rw.get('end_ms', s_ms + 500)))
+            next_gap = 0 if ir == len(run) - 1 else max(0, int(run[ir + 1].get('start_ms', e_ms)) - e_ms)
             for j, w in enumerate(ws):
                 flat_words.append(_strip_existing_punct_token(w))
                 t_s = s_ms + int((e_ms - s_ms) * j / max(1, len(ws)))
                 t_e = s_ms + int((e_ms - s_ms) * (j + 1) / max(1, len(ws)))
                 meta.append((t_s, max(t_s + 1, t_e)))
+                pauses_after.append(next_gap if j == len(ws) - 1 else 0)
         if not flat_words:
             continue
         base_done = done_words
@@ -452,7 +475,9 @@ def resegment_session_with_npu(rows, punctuator, language='auto', silence_gap_ms
                 frac = step / max(1, total)
                 progress(base_done + int(len(flat_words) * frac), max(1, total_words))
 
-        preds = _predict_probs_averaged(flat_words, punctuator, cancel=cancel, progress=_run_progress)
+        preds = _predict_probs_averaged(
+            flat_words, punctuator, cancel=cancel, progress=_run_progress, pauses_after=pauses_after
+        )
         if preds is None:
             return None
         done_words += len(flat_words)

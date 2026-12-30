@@ -194,7 +194,7 @@ def analyze(path,info,options,cancel,progress):
     if reference is None or reference<-85:
         warnings.append(tr('音频接近静音，未放大底噪；可能没有可识别的语音'))
     elif options.get('normalize',True):
-        target=-20. if result['lufs'] is not None else -26.
+        target=-20. if result['lufs'] is not None else -18.
         wanted=target-reference
         speech_enhancement = reference < -35. and peak is not None and wanted > -2.-peak+8.
         if speech_enhancement:

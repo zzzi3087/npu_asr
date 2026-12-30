@@ -275,10 +275,16 @@ class Recognizer:
     def _is_overlap_duplicate(self,event):
         text=(event.get('text') or '').strip()
         start_ms=int(event.get('audio_start_ms',0))
-        if not text or self._last_committed_end_ms<0 or start_ms>=self._last_committed_end_ms-300:
+        if not text or self._last_committed_end_ms<0 or start_ms>=self._last_committed_end_ms-50:
             return False
         cur=[normalized(w) for w in text.split() if normalized(w)]
         if not cur or len(cur)>10 or not self._last_committed_tail:
+            return False
+        # Drop exact short suffix echoes even when overlap is only 50-300 ms
+        # (e.g. "Okay?" at 111.1-111.3s repeated at 111.1-111.4s).
+        if cur==list(self._last_committed_tail[-len(cur):]):
+            return True
+        if start_ms>=self._last_committed_end_ms-300:
             return False
         prev_set=set(self._last_committed_tail)
         # Drop short backward-overlapping window echoes ("...from the sky." -> "the from the from the sky.")

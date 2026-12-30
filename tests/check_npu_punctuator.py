@@ -68,6 +68,20 @@ def test_unit_guards_and_fallback():
         assert not missing._ensure_loaded()
         assert missing.predict(['Hello', 'world']) is None
         assert npu_mod.plan_npu_tail_revision(rows, missing, language='English') is None
+
+        # Acoustic pause-aware thresholds stay strict in continuous speech and relax only at real pauses.
+        assert npu_mod._pause_adjusted_threshold(0, 0.58) == 0.58
+        assert npu_mod._pause_adjusted_threshold(799, 0.58) == 0.58
+        assert npu_mod._pause_adjusted_threshold(1000, 0.58) == 0.44
+        assert npu_mod._pause_adjusted_threshold(2000, 0.58) == 0.35
+        assert npu_mod._pause_adjusted_threshold(2600, 0.58) == 0.28
+        # Verify _decode_probs splits at >=1.2s pause even when ',' slightly edges out '.'
+        import numpy as np
+        dec = npu_mod.NPUPunctuator(directory=Path(tmp.name) / 'does-not-exist')
+        dec._id2label = {0: '0', 1: '.', 2: ',', 3: '?', 4: '-', 5: ':'}
+        probs = np.array([[0.99, 0.0, 0.0, 0.0, 0.0, 0.0], [0.05, 0.45, 0.50, 0.0, 0.0, 0.0]], dtype=np.float32)
+        assert dec._decode_probs(['hello', 'okay'], probs, threshold=0.58, pauses_after=[0, 0])[1][1] is False
+        assert dec._decode_probs(['hello', 'okay'], probs, threshold=0.58, pauses_after=[0, 1200])[1][1] is True
     finally:
         tmp.cleanup()
 
