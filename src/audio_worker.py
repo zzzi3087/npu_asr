@@ -23,8 +23,9 @@ from model_manager import ensure_model,needs_download,DownloadCancelled
 class AudioWorker(QThread):
     event = Signal(str, object)
 
-    def __init__(self,options=None):
+    def __init__(self,options=None,*,defer_model=False):
         super().__init__()
+        self.defer_model=defer_model
         self.commands = queue.Queue()
         self.stop_capture = threading.Event()
         self.quit_requested = threading.Event()
@@ -129,14 +130,20 @@ class AudioWorker(QThread):
             # stream on this QThread. That thread needs its own COM apartment.
             com_initialized=ctypes.windll.ole32.CoInitializeEx(None,0) in (0,1)
         try:
-            load_error=None
-            cancelled=False
-            try:self.load_engine(self.options)
-            except DownloadCancelled as error:load_error=str(error);cancelled=True
-            except Exception as error:
-                load_error=str(error);self.metrics['errors']+=1
-            self.ready = load_error is None
-            self.emit('ready',{'load_error':load_error,'download_cancelled':cancelled} if load_error else self.engine.devices)
+            # An optional fast launch leaves downloads to the first capture or
+            # file job. Both commands already load their own model below.
+            if self.defer_model:
+                self.ready=True
+                self.emit('ready',{'deferred':True})
+            else:
+                load_error=None
+                cancelled=False
+                try:self.load_engine(self.options)
+                except DownloadCancelled as error:load_error=str(error);cancelled=True
+                except Exception as error:
+                    load_error=str(error);self.metrics['errors']+=1
+                self.ready = load_error is None
+                self.emit('ready',{'load_error':load_error,'download_cancelled':cancelled} if load_error else self.engine.devices)
             while not self.quit_requested.is_set():
                 item = self.commands.get()
                 if item is None:

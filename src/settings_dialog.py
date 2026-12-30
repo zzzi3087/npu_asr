@@ -358,6 +358,7 @@ class SettingsDialog(QDialog):
         tabs.setCurrentIndex(1)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Save).setText(tr('保存设置'))
+        buttons.button(QDialogButtonBox.StandardButton.Save).setObjectName('primary')
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(tr('取消'))
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)

@@ -55,7 +55,8 @@ def edit_cancel():
     try:
         d=w.dialog;nav=d.tabs.navigation
         names=[nav.item(i).text() for i in range(nav.count())]
-        assert len(names)==len(set(names))==d.tabs.count()==9,names
+        assert len(names)==len(set(names))==d.tabs.count(),names
+        assert set(names)=={'收音设置','翻译服务','接口高级参数','桌面字幕','后台与托盘','工作台字体','工作台配色','存储与配置'},names
         assert '后台与托盘' in names
         assert '声音与语言' not in names and '词表与数据' not in names and '音量增益' not in names
         assert '收音设置' in names

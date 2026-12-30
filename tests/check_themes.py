@@ -12,7 +12,7 @@ from PySide6.QtCore import Qt,QTimer,QEventLoop,QCoreApplication,QEvent
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QApplication,QDialog
 from PySide6.QtTest import QTest
-from theme import PRESETS,COLOR_ROLES,effective_colors
+from theme import PRESETS,COLOR_ROLES,effective_colors,sidebar_colors
 from storage import default_settings,save_settings,load_settings
 from config_io import export_configuration,import_configuration,validate_configuration
 from settings_dialog import SettingsDialog
@@ -33,8 +33,13 @@ def contrast(a,b):
 ratios={}
 for name,c in PRESETS.items():
     assert set(c)=={role[1] for role in COLOR_ROLES}
-    pairs=[('text',bg) for bg in ('window_bg','sidebar_bg','panel_bg','input_bg','button_bg','menu_bg')]
-    pairs+=[('muted',bg) for bg in ('window_bg','sidebar_bg')]
+    pairs=[('text',bg) for bg in ('window_bg','panel_bg','input_bg','button_bg','menu_bg')]
+    pairs.append(('muted','window_bg'))
+    # The sidebar now has independent foregrounds, including in light mode.
+    rail=sidebar_colors(c)
+    c={**c,**{'rail_'+k:v for k,v in rail.items()}}
+    pairs+=[('rail_'+fg,'sidebar_bg') for fg in ('text','muted','title')]
+    pairs+=[('rail_text','rail_field'),('rail_title','rail_selected'),('rail_text','rail_hover')]
     pairs+=[('english','subtitle_bg'),('chinese','subtitle_bg'),('subtitle_meta','subtitle_bg'),
         ('preview_text','preview_bg'),('accent_text','accent'),('accent_text','accent_hover'),
         ('selected_text','selected_bg'),('tooltip_text','tooltip_bg'),('success','accent_bg'),('warning','window_bg')]
